@@ -1,0 +1,215 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { link, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Store } from '../store'
+import { Tools } from '../tools'
+import { canRead, streamFile } from '../media'
+import { probeMedia } from '../perception'
+import { run } from '../process'
+import { checkOriginal, workshopStatus, workspaceRoot } from './engine'
+import { Workshop } from './tools'
+
+test('scripts require an editing turn, an allowed pool and validated file and package names', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'cutline workshop '))
+  t.after(() => rm(folder, { recursive: true, force: true, maxRetries: 4 }))
+  const store = new Store(folder)
+  const command = { tool: 'run_script', args: { language: 'bash', code: 'pwd' } }
+  await assert.rejects(new Tools(store).execute(command, t.signal), /editing assistant/)
+  const extract = new Tools(store, undefined, true)
+  extract.startAgent()
+  await assert.rejects(extract.execute(command, t.signal), /Unknown tool/)
+  const file = join(folder, 'still.jpg')
+  await run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=red:s=160x90', '-frames:v', '1', file])
+  const src = await probeMedia(file, store.cache)
+  await checkOriginal(store, file)
+  await assert.rejects(
+    checkOriginal(store, join(folder, 'workspaces', 'file.jpg')),
+    /outside the workspace/,
+  )
+  store.putMedia([src, { ...src, id: 'outside' }])
+  const edit = new Tools(store, { templateId: 'candid', version: 1, mediaIds: [src.id] })
+  edit.startAgent()
+  await assert.rejects(
+    edit.execute({ ...command, args: { ...command.args, mediaIds: ['outside'] } }, t.signal),
+    /Unknown media/,
+  )
+  await assert.rejects(
+    edit.execute({ tool: 'write_script', args: { path: '../file', content: 'test' } }, t.signal),
+  )
+  for (const [ecosystem, dependency] of [
+    ['npm', '--registry=example.org'],
+    ['npm', 'foo@1.2.3\nCOPY x y'],
+    ['pypi', 'https://example.org/a.whl'],
+    ['pypi', 'foo'],
+  ]) {
+    await assert.rejects(
+      edit.execute({ tool: 'install_packages', args: { ecosystem, packages: [dependency] } }, t.signal),
+      /exact public/,
+    )
+  }
+})
+
+test('host scripts require a desktop decision for each editing turn and do not inherit secrets', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'host production '))
+  const store = new Store(folder)
+  t.after(() => rm(folder, { recursive: true, force: true, maxRetries: 4 }))
+  const edit = new Tools(store)
+  edit.startAgent()
+  const invoke = () =>
+    edit.execute(
+      {
+        tool: 'run_script',
+        args: { language: 'node', code: 'console.log(!!process.env.WORKSHOP_TEST_KEY)' },
+      },
+      t.signal,
+    )
+  process.env.WORKSHOP_TEST_KEY = 'private'
+  t.after(() => {
+    delete process.env.WORKSHOP_TEST_KEY
+  })
+  await assert.rejects(invoke(), /not approved/)
+  let calls = 0
+  edit.workshop = new Workshop(edit, async () => {
+    calls++
+    return true
+  })
+  assert.equal(((await invoke()).data as { output: string }).output, 'false')
+  await invoke()
+  assert.equal(calls, 1)
+  edit.startAgent()
+  await assert.rejects(invoke(), /not approved/)
+})
+
+test('host writes reject links, device names and accidental overwrites', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'host links '))
+  t.after(() => rm(folder, { recursive: true, force: true, maxRetries: 4 }))
+  const store = new Store(folder)
+  const edit = new Tools(store)
+  edit.startAgent()
+  edit.workshop = new Workshop(edit, async () => true)
+  const save = (path: string, replace = false) =>
+    edit.execute({ tool: 'write_script', args: { path, content: 'changed', replace } }, t.signal)
+  await save('document.txt')
+  await assert.rejects(save('document.txt'), /EEXIST/)
+  await assert.rejects(save('NUL.txt'), /regular relative path/)
+  const workspace = await workspaceRoot(store)
+  const scoped = join(workspace, (await readdir(workspace))[0])
+  const original = join(folder, 'source.txt')
+  await writeFile(original, 'unchanged')
+  await link(original, join(scoped, 'hardlink.txt'))
+  await symlink(folder, join(scoped, 'redirect'), 'junction')
+  await assert.rejects(save('hardlink.txt', true), /without links/)
+  await assert.rejects(save('redirect/source.txt', true), /without linked/)
+  assert.equal(await readFile(original, 'utf8'), 'unchanged')
+})
+
+test(
+  'host production renders reviewed input as a seekable Widixo preview and publishes only on request',
+  { timeout: 180000 },
+  async (t) => {
+    const folder = await mkdtemp(join(tmpdir(), 'cutline, production '))
+    const store = new Store(folder)
+    t.after(() => rm(folder, { recursive: true, force: true, maxRetries: 4 }))
+    const status = await workshopStatus(store, t.signal)
+    assert.equal(status.runtime, 'host')
+    if (!process.env.WORKSHOP_INTEGRATION)
+      return t.skip('Set WORKSHOP_INTEGRATION=1 to install the pinned workspace dependencies')
+    assert.ok((await workshopStatus(store, t.signal, true)).ready)
+    const file = join(folder, 'photo, one.jpg')
+    await run('ffmpeg', [
+      '-v',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'color=red:s=160x90',
+      '-frames:v',
+      '1',
+      file,
+    ])
+    const src = await probeMedia(file, store.cache)
+    const original = await readFile(file)
+    store.putMedia([src])
+    const edit = new Tools(store, { templateId: 'candid', version: 1, mediaIds: [src.id] })
+    edit.startAgent()
+    edit.workshop = new Workshop(edit, async () => true)
+    const call = (tool: string, args: Record<string, unknown>) => edit.execute({ tool, args }, t.signal)
+    try {
+      const job = await call('run_script', {
+        language: 'python',
+        mediaIds: [src.id],
+        background: true,
+        code: `import os, json
+from PIL import Image
+assert 'OPENAI_API_KEY' not in os.environ
+src,=json.loads(os.environ['CUTLINE_INPUTS']).values()
+assert Image.open(src).size==(160,90)
+try: open(src, 'wb')
+except OSError: pass
+else: raise RuntimeError('Writable input')
+Image.open(src).save("public/frame.png")
+print('ready')`,
+      })
+      const node = await call('run_script', {
+        language: 'node',
+        code: "import React from 'react'; console.log(React.version)",
+      })
+      assert.match((node.data as { output: string }).output, /^19\./)
+      const collected = await call('collect_job', { jobId: (job.data as { jobId: string }).jobId })
+      assert.equal((collected.data as { output: string }).output, 'ready')
+      assert.deepEqual(await readFile(file), original)
+      const still = await call('publish_media', {
+        path: 'public/frame.png',
+        kind: 'image',
+        preview: true,
+      })
+      assert.ok(still.images?.[0].endsWith('.jpg'))
+      assert.equal(store.project.media.length, 1)
+      await call('write_script', { path: 'package.json', content: '{"name":"sample"}' })
+      await call('write_script', {
+        path: 'src/Scene.tsx',
+        content: `import React from 'react'
+import {Img,Composition,registerRoot,staticFile} from 'remotion'
+const Study=()=> <Img src={staticFile('frame.png')} style={{width:'100%'}}/>
+registerRoot(()=> <Composition id="Study" width={320} height={180} fps={24} durationInFrames={24} component={Study}/>)`,
+      })
+      const preview = await call('render_composition', { entry: 'src/Scene.tsx', composition: 'Study' })
+      assert.ok(preview.file && canRead(store, preview.file))
+      assert.equal(store.project.media.length, 1)
+      assert.equal((preview.data as { width: number }).width, 160)
+      const response = await streamFile(preview.file, 'bytes=-128')
+      assert.equal(response.status, 206)
+      assert.equal((await response.arrayBuffer()).byteLength, 128)
+      const path = (preview.data as { path: string }).path
+      await call('run_script', {
+        language: 'bash',
+        code:
+          'ffmpeg -v error -i ' +
+          path +
+          ' -f lavfi -i sine=frequency=440:duration=1:sample_rate=48000 -c:v copy -c:a aac scored.mp4',
+      })
+      const published = await call('publish_media', { path: 'scored.mp4', kind: 'video' })
+      published.delivered?.()
+      assert.ok(published.images?.length)
+      const result = edit.media((published.data as { mediaId: string }).mediaId)
+      assert.ok(result.hasAudio)
+      assert.ok(Math.abs(result.duration - 1) < 0.01)
+      assert.equal(edit.production.pool.length, 2)
+      assert.equal(store.project.timeline.clips.length, 0)
+      const other = new Tools(store)
+      other.startAgent()
+      other.workshop = new Workshop(other, async () => true)
+      await other.execute(
+        { tool: 'run_script', args: { language: 'bash', code: 'test ! -e public/frame.png' } },
+        t.signal,
+      )
+      const wait = await call('run_script', { language: 'bash', code: 'sleep 50', background: true })
+      await call('collect_job', { jobId: (wait.data as { jobId: string }).jobId, cancel: true })
+      assert.equal(edit.workshop?.pending, 0)
+    } finally {
+      await edit.workshop?.close()
+    }
+  },
+)

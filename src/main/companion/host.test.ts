@@ -1,0 +1,489 @@
+import { test, type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { createHash, randomBytes, X509Certificate } from 'node:crypto'
+import { request } from 'node:https'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import type { TLSSocket } from 'node:tls'
+import type { BrowserWindow } from 'electron'
+import { Store } from '../store'
+import { Controller } from '../controller'
+import { run } from '../process'
+import { CompanionHost } from './host'
+import { Trust } from './trust'
+
+async function desktop(t: TestContext, remember = false) {
+  const root = await mkdtemp(join(tmpdir(), 'cutline-phone-'))
+  const store = new Store(join(root, 'projects'))
+  const controller = new Controller(store, { isDestroyed: () => true } as BrowserWindow)
+  // Node has no OS keyring. Give each encrypted record an opaque handle and
+  // keep the corresponding cleartext in memory for the duration of this test.
+  const records = new Map<string, string>()
+  const open = () =>
+    new CompanionHost(
+      controller,
+      new Trust(join(root, 'companion.dat'), {
+        isAsyncEncryptionAvailable: async () => true,
+        encryptStringAsync: async (value) => {
+          const id = randomBytes(16)
+          records.set(id.toString('hex'), value)
+          return id
+        },
+        decryptStringAsync: async (id) => ({
+          result: records.get(id.toString('hex'))!,
+          shouldReEncrypt: false,
+        }),
+      }),
+    )
+  let host = remember ? open() : controller.companion
+  const restart = async () => {
+    host.dispose()
+    host = open()
+    await host.restore(0)
+    return host
+  }
+  t.after(async () => {
+    host.dispose()
+    controller.dispose()
+    await rm(root, { recursive: true, force: true, maxRetries: 3 })
+  })
+  assert.equal(host.status.address, undefined)
+  await host.start('127.0.0.1', 0)
+  const token = randomBytes(32).toString('hex')
+  function send(path: string, body?: object, headers: Record<string, string> = {}) {
+    return new Promise<{ status: number; bytes: Buffer; code: string; value: () => any }>((ok, fail) => {
+      const req = request(
+        'https://' + host.status.address + path,
+        {
+          method: body ? 'POST' : 'GET',
+          agent: false,
+          rejectUnauthorized: false,
+          headers: { Authorization: 'Bearer ' + token, ...headers },
+        },
+        (res) => {
+          const leaf = (res.socket as TLSSocket).getPeerCertificate().raw
+          const code = createHash('sha256')
+            .update(leaf)
+            .update(token, 'ascii')
+            .digest('hex')
+            .slice(0, 10)
+            .toUpperCase()
+          const chunks: Buffer[] = []
+          res.on('data', (b) => chunks.push(b))
+          res.on('error', fail)
+          res.on('end', () => {
+            const bytes = Buffer.concat(chunks)
+            ok({ status: res.statusCode!, bytes, code, value: () => JSON.parse(bytes.toString()).value })
+          })
+        },
+      )
+      req.on('error', fail)
+      req.end(Buffer.isBuffer(body) ? body : body ? JSON.stringify(body) : undefined)
+    })
+  }
+  async function pair() {
+    const response = await send('/pair', { name: 'Test phone' })
+    assert.equal(response.status, 200)
+    assert.equal(host.status.pending?.code, response.code)
+    host.decide(response.code, true)
+  }
+  const projectId = store.project.id
+  const command = (tool: string, args = {}) => send('/command', { tool, args, projectId })
+  return { store, send, command, pair, host, projectId, controller, restart, token, records }
+}
+
+async function webClient(host: CompanionHost) {
+  const { web } = await host.startWeb(0)
+  assert.ok(web)
+  const ca = new X509Certificate(host.webCertificate())
+  assert.equal(ca.fingerprint256, web.fingerprint)
+  const { origin, port } = new URL(web.url)
+  const api = { Origin: origin, 'X-Cutline': '1' }
+  async function send(path: string, body?: object, headers: Record<string, string> = api) {
+    const res = await new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
+      const req = request(
+        origin + path,
+        {
+          method: body ? 'POST' : 'GET',
+          agent: false,
+          ca: ca.toString(),
+          rejectUnauthorized: true,
+          headers,
+        },
+        resolve,
+      )
+      req.on('error', reject)
+      req.end(body && JSON.stringify(body))
+    })
+    const chunks: Buffer[] = []
+    for await (const chunk of res) chunks.push(chunk)
+    const text = Buffer.concat(chunks).toString()
+    return {
+      status: res.statusCode,
+      cookie: res.headers['set-cookie']?.[0],
+      text,
+      value: () => JSON.parse(text).value,
+    }
+  }
+  return { send, api, port }
+}
+
+test('the web listener requires same-origin requests and rejects Android credentials', async (t) => {
+  const { host, token, send, command, pair } = await desktop(t)
+  await pair()
+  const web = await webClient(host)
+  const cookie = { ...web.api, Cookie: '__Host-cutline-' + web.port + '=' + token }
+  const invalidHeaders: Record<string, string>[] = [
+    { 'X-Cutline': '1' },
+    { Origin: web.api.Origin },
+    { ...web.api, Origin: 'https://example.org' },
+    { ...web.api, Host: host.status.address! },
+    { ...web.api, 'Sec-Fetch-Site': 'cross-site' },
+    { ...web.api, Authorization: 'Bearer ' + token },
+  ]
+  for (const headers of invalidHeaders) {
+    assert.equal((await web.send('/pair', { name: 'Web' }, headers)).status, 403)
+  }
+  assert.equal((await web.send('/status', undefined, {})).status, 403)
+  assert.equal((await web.send('/command', { tool: 'state' }, cookie)).status, 401)
+  assert.equal((await web.send('/pair', { name: 'Web' })).status, 409)
+  assert.equal((await send('/status', undefined, web.api)).status, 401)
+  assert.equal((await host.stopWeb()).web, undefined)
+  assert.equal(host.status.connected, 'Test phone')
+  assert.equal((await command('state')).status, 200)
+})
+
+test('web pairing, approval and revocation share an exclusive session with Android', async (t) => {
+  const { host, send, command, restart, projectId } = await desktop(t, true)
+  const phone = await send('/pair', { name: 'Trusted phone' })
+  await host.decide(phone.code, true, true)
+  await host.startup(true)
+  const restored = await restart()
+  const web = await webClient(restored)
+  const state = { tool: 'state' }
+  assert.equal((await web.send('/status')).value().status, 'denied')
+  const pair = await web.send('/pair', { name: 'Browser' })
+  assert.equal(pair.status, 200)
+  assert.match(
+    pair.cookie!,
+    new RegExp(`^__Host-cutline-${web.port}=[a-f0-9]{64}; Path=/; Secure; HttpOnly; SameSite=Strict$`),
+  )
+  const cookie = { ...web.api, Cookie: pair.cookie!.split(';')[0] }
+  const secret = cookie.Cookie.split('=')[1]
+  assert.ok(!pair.text.includes(secret))
+  const pending = { status: 'pending', code: restored.status.pending!.code }
+  assert.deepEqual(pair.value(), pending)
+  assert.deepEqual((await web.send('/status', undefined, cookie)).value(), pending)
+  assert.equal((await web.send('/command', state, cookie)).status, 401)
+  assert.equal((await send('/status')).value().status, 'busy')
+  await restored.decide(pending.code, true)
+  assert.equal((await web.send('/status', undefined, cookie)).value().status, 'connected')
+  assert.equal((await send('/status')).value().status, 'busy')
+  assert.equal((await command('state')).status, 401)
+  assert.equal((await send('/command', state, { Authorization: 'Bearer ' + secret })).status, 401)
+  assert.equal((await web.send('/command', state)).status, 401)
+  const workspace = await web.send('/command', state, cookie)
+  assert.equal(workspace.value().project.id, projectId)
+  assert.ok(!workspace.text.includes(secret))
+  assert.equal((await web.send('/updates/manifest', undefined, cookie)).status, 404)
+  for (const tool of ['companion_certificate', 'companion_web_stop', 'companion_decide', 'import']) {
+    assert.equal((await web.send('/command', { tool }, cookie)).status, 403)
+  }
+  await restored.revoke()
+  assert.equal((await web.send('/command', state, cookie)).status, 401)
+  const denied = await web.send('/status', undefined, cookie)
+  assert.equal(denied.value().status, 'denied')
+  assert.match(denied.cookie!, /Max-Age=0/)
+  assert.equal((await send('/status')).value().status, 'connected')
+})
+
+test('trusted phones reconnect to their pinned desktop and revocation survives restart', async (t) => {
+  const { host, send, command, restart, token, records } = await desktop(t, true)
+  assert.equal((await send('/updates/manifest')).status, 401)
+  const { code } = await send('/pair', { name: 'Personal phone' })
+  await host.decide(code, true, true)
+  const phone = host.status.trusted[0]
+  assert.equal(host.status.activeId, phone.id)
+  assert.equal(host.status.startup, undefined)
+  assert.ok(!JSON.stringify((await command('state')).value()).includes(phone.name))
+  assert.ok(!JSON.stringify(host.status).includes(token))
+  assert.ok([...records.values()].every((record) => !record.includes(token)))
+  await host.startup(true)
+  const restored = await restart()
+  assert.match(restored.status.address!, /^127\.0\.0\.1:/)
+  assert.equal((await command('state')).status, 401)
+  const resumed = await send('/status')
+  assert.equal(resumed.code, code)
+  assert.equal(resumed.value().status, 'connected')
+  assert.equal((await command('state')).status, 200)
+  await restored.revoke(phone.id)
+  assert.equal((await command('state')).status, 401)
+  const forgotten = await restart()
+  assert.deepEqual(forgotten.status.trusted, [])
+  assert.equal((await send('/status')).value().status, 'denied')
+})
+
+test('one-time approvals expire, a trusted phone cannot interrupt another and a stopped host stays off', async (t) => {
+  const { host, send, restart } = await desktop(t, true)
+  const { code } = await send('/pair', { name: 'Sam' })
+  await host.decide(code, true, true)
+  await host.startup(true)
+  const restored = await restart()
+  const other = { Authorization: 'Bearer ' + randomBytes(32).toString('hex') }
+  assert.equal((await send('/pair', { name: 'Guest' }, other)).status, 200)
+  restored.decide(restored.status.pending!.code, true)
+  assert.equal((await send('/status')).value().status, 'busy')
+  assert.equal(restored.status.connected, 'Guest')
+  assert.equal(restored.status.trusted.length, 1)
+  restored.stop()
+  await restored.startup(false)
+  const manual = await restart()
+  assert.equal(manual.status.address, undefined)
+  await manual.start('127.0.0.1', 0)
+  assert.equal((await send('/status', undefined, other)).value().status, 'denied')
+  assert.equal((await send('/status')).value().status, 'connected')
+  await send('/disconnect', {})
+  assert.equal(manual.status.trusted.length, 0)
+  assert.equal((await send('/status')).value().status, 'denied')
+})
+
+test('forgetting one trusted device leaves the other phone connected across updates', async (t) => {
+  const { host, send, restart, controller } = await desktop(t, true)
+  const { code } = await send('/pair', { name: 'Android' })
+  await host.decide(code, true, true)
+  const first = host.status.activeId!
+  await host.startup(true)
+  const restored = await restart()
+  const other = { Authorization: 'Bearer ' + randomBytes(32).toString('hex') }
+  await send('/pair', { name: 'Android' }, other)
+  await restored.decide(restored.status.pending!.code, true, true)
+  const second = restored.status.activeId!
+  assert.notEqual(first, second)
+  await restored.revoke(first)
+  assert.equal(restored.status.activeId, second)
+  controller.restarting = true
+  assert.equal((await send('/status', undefined, other)).status, 503)
+  assert.equal((await send('/updates/manifest', undefined, other)).status, 503)
+  assert.equal((await send('/command', { tool: 'state' }, other)).status, 503)
+  controller.restarting = false
+  const next = await restart()
+  assert.equal((await send('/status')).value().status, 'denied')
+  assert.equal((await send('/status', undefined, other)).value().status, 'connected')
+  assert.equal(next.status.activeId, second)
+})
+
+test('a phone saves model, reasoning and speed together or preserves every previous choice', async (t) => {
+  const { pair, command, store } = await desktop(t)
+  await pair()
+  store.configure({ model: 'old', effort: 'high', serviceTier: 'priority' })
+  const before = store.settings
+  const defaults = { model: '', effort: '', serviceTier: 'default' }
+  for (const patch of [
+    { effort: 'unavailable' },
+    { model: 'unknown' },
+    { linked: false },
+    { serviceTier: 'bad' },
+  ]) {
+    assert.equal((await command('save_inference', { ...defaults, ...patch })).status, 400)
+    assert.deepEqual(store.settings, before)
+  }
+  const failed = await command('assist', { prompt: 'Keep this draft', requestId: crypto.randomUUID() })
+  assert.equal(failed.status, 400)
+  assert.equal(store.messages.length, 0)
+  assert.equal(store.snapshot.usage.turns, 0)
+  assert.equal((await command('save_inference', defaults)).status, 200)
+  assert.deepEqual(new Store(store.root).settings, { ...before, ...defaults })
+})
+
+test('paired phones can select standard speed, with unrelated settings protected', async (t) => {
+  const { pair, command, store } = await desktop(t)
+  await pair()
+  assert.equal((await command('inference', { field: 'serviceTier', value: 'default' })).status, 200)
+  assert.equal(new Store(store.root).settings.serviceTier, 'default')
+  assert.equal((await command('inference', { field: 'linked', value: '' })).status, 400)
+  assert.equal((await command('inference', { field: 'effort', value: 'unknown' })).status, 400)
+  assert.equal((await command('inference', { field: 'serviceTier', value: '' })).status, 200)
+  assert.equal(store.settings.serviceTier, '')
+  assert.equal(store.settings.linked, true)
+})
+
+test('a delayed stop from an earlier preview cannot cancel the current phone seek', async (t) => {
+  const { controller } = await desktop(t)
+  await controller.command('add_title', { text: 'Check', duration: 30.4 })
+  const current = controller.command('preview', { time: 30, requestId: 'second' }, true)
+  await controller.command('stop_preview', { requestId: 'first' }, true)
+  const preview = await current
+  assert.ok(preview && typeof preview === 'object' && 'start' in preview)
+  assert.equal(preview.start, 30)
+  const cancelled = controller.command('preview', { time: 0, requestId: 'last' }, true)
+  await controller.command('stop_preview', { requestId: 'last' }, true)
+  assert.equal(await cancelled, null)
+})
+
+test('library playback previews are seekable, cached, project-scoped and independent of edits', async (t) => {
+  const { controller, pair, command, send, store } = await desktop(t)
+  await pair()
+  const still = join(store.root, 'Still.tif')
+  await run('ffmpeg', [
+    '-v',
+    'error',
+    '-f',
+    'lavfi',
+    '-i',
+    'color=red:s=124x80',
+    '-frames:v',
+    '1',
+    still,
+  ])
+  await controller.import([resolve('assets/demo/Summit.mp4'), resolve('assets/demo/Orbit.m4a'), still])
+  const before = store.snapshot
+  const request = (mediaId: string) => ({ mediaId, requestId: crypto.randomUUID() })
+  assert.equal((await command('source_preview', request(still))).status, 400)
+  assert.equal((await command('source_preview', request('unknown'))).status, 400)
+  const canceled = request(store.project.media[0].id)
+  const job = controller.command('source_preview', canceled, true)
+  await controller.command('stop_source_preview', { requestId: canceled.requestId }, true)
+  assert.equal(await job, null)
+  const handles = []
+  for (const media of store.project.media) {
+    const current = request(media.id)
+    const result = controller.command('source_preview', current)
+    await controller.command('stop_source_preview', { requestId: canceled.requestId })
+    const { file } = (await result) as { file: string }
+    const bytes = await readFile(file)
+    assert.notEqual(file, media.path)
+    assert.ok(bytes.length > 80)
+    const cached = await command('source_preview', request(media.id))
+    assert.equal(cached.status, 200)
+    const handle = cached.value().file
+    assert.match(handle, /^[\da-f]{64}$/)
+    const part = await send('/media/' + handle, undefined, { Range: 'bytes=5-45' })
+    assert.equal(part.status, 206)
+    assert.deepEqual(part.bytes, bytes.subarray(5, 46))
+    handles.push(handle)
+  }
+  assert.deepEqual(store.snapshot, before)
+  const changed = controller.command('source_preview', request(store.project.media[0].id))
+  store.create('New project')
+  assert.equal(await changed, null)
+  for (const handle of handles) assert.equal((await send('/media/' + handle)).status, 404)
+})
+
+test('companion can compose a source, seek in its WAV and place it on the host timeline', async (t) => {
+  const { pair, command, send, store } = await desktop(t)
+  await pair()
+  const music = await command('generate_music', { style: 'lofi', duration: 3, seed: 0 })
+  assert.equal(music.status, 200)
+  const { mediaId } = music.value().data
+  assert.equal(store.project.timeline.clips.length, 0)
+  const source = (await command('state')).value().project.media[0]
+  assert.equal(source.id, mediaId)
+  assert.match(source.path, /^[a-f0-9]{64}$/)
+  const bytes = await readFile(store.project.media[0].path)
+  const part = await send('/media/' + source.path, undefined, { Range: 'bytes=200000-204095' })
+  assert.equal(part.status, 206)
+  assert.deepEqual(part.bytes, bytes.subarray(200000, 204096))
+  assert.equal((await command('add_audio_track', { mediaId, start: 0 })).status, 200)
+  assert.equal(store.project.timeline.clips[0].mediaId, mediaId)
+})
+
+test('a matching desktop approval is required and a revoked device loses access', async (t) => {
+  const { host, send, command, controller } = await desktop(t)
+  const skill = await controller.command('skill_save', {
+    name: 'vertical',
+    description: 'For portrait video',
+    content: 'private instructions',
+  })
+  assert.ok(skill && typeof skill === 'object' && 'id' in skill)
+  const { code } = await send('/pair', { name: 'Phone' })
+  assert.equal((await command('state')).status, 401)
+  assert.throws(() => host.decide('wrong', true))
+  assert.equal((await send('/status')).value().status, 'pending')
+  host.decide(code, true)
+  assert.equal((await send('/status')).value().status, 'connected')
+  assert.equal((await command('state')).status, 200)
+  for (const tool of [
+    'companion_start',
+    'companion_decide',
+    'companion_startup',
+    'companion_revoke',
+    'check_update',
+    'choose_updates',
+    'apply_update',
+    'editor_ready',
+    'reveal',
+    'login',
+    'link',
+    'import',
+    'relink',
+    'skill_import',
+    'skill_install',
+    'skill_inspect',
+    'skill_save',
+    'skill_enable',
+    'skill_remove',
+    'server_list',
+    'server_connect',
+    'server_enable',
+    'server_allow',
+    'server_refresh',
+    'server_sign_out',
+    'server_remove',
+  ]) {
+    assert.equal((await command(tool)).status, 403)
+  }
+  const catalog = await command('extensions')
+  assert.equal(catalog.status, 200)
+  assert.ok(catalog.value().skills.some((item: { id: string }) => item.id === skill.id))
+  assert.doesNotMatch(catalog.bytes.toString(), /private instructions/)
+  await controller.command('skill_enable', { id: skill.id, enabled: false })
+  assert.ok(
+    !(await command('extensions')).value().skills.some((item: { id: string }) => item.id === skill.id),
+  )
+  host.revoke()
+  assert.equal((await send('/events?since=0')).status, 401)
+  assert.equal((await command('state')).status, 401)
+})
+
+test('both screens see edits and late phone commands cannot change another project', async (t) => {
+  const { send, command, pair, store } = await desktop(t)
+  await pair()
+  const { version } = (await send('/events?since=0')).value()
+  assert.equal((await command('rename', { name: 'Phone edit' })).status, 200)
+  assert.equal(store.project.name, 'Phone edit')
+  store.rename('Desktop edit')
+  const changes = (await send('/events?since=' + version)).value()
+  assert.equal(changes.events.at(-1).value.project.name, 'Desktop edit')
+  store.create('New cut')
+  assert.equal((await command('rename', { name: 'Old edit' })).status, 400)
+  assert.equal(store.project.name, 'New cut')
+})
+
+test('an upload becomes a seekable project source and handles expire on project switch', async (t) => {
+  const { send, command, pair, store, projectId } = await desktop(t)
+  await pair()
+  const bytes = await readFile(resolve('assets/demo/Summit.mp4'))
+  const upload = '/upload?projectId=' + projectId + '&name='
+  assert.equal((await send(upload + 'clip.exe', Buffer.from('invalid'))).status, 400)
+  assert.equal((await send(upload + 'scene.mp4', bytes)).status, 200)
+  const { project } = (await command('state')).value()
+  const source = project.media[0]
+  assert.match(source.path, /^[a-f0-9]{64}$/)
+  assert.equal(source.name, 'scene.mp4')
+  const url = '/media/' + source.path
+  const part = await send(url, undefined, { Range: 'bytes=20-42' })
+  assert.equal(part.status, 206)
+  assert.deepEqual(part.bytes, bytes.subarray(20, 43))
+  assert.equal((await send(url, undefined, { Authorization: '' })).status, 401)
+  assert.equal((await command('insert_clip', { mediaId: source.id, duration: 2 })).status, 200)
+  const otio = (await command('export', { format: 'otio' })).value()
+  assert.equal(otio.name, 'Untitled.otio')
+  assert.equal(
+    JSON.parse((await send('/media/' + otio.file)).bytes.toString()).OTIO_SCHEMA,
+    'Timeline.1',
+  )
+  store.create('Other project')
+  assert.equal((await send(url)).status, 404)
+  assert.equal((await send('/media/' + otio.file)).status, 404)
+})

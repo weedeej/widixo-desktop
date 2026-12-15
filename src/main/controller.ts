@@ -1,0 +1,717 @@
+import { dialog, shell, type BrowserWindow } from 'electron'
+import { existsSync } from 'node:fs'
+import { readdir, stat, unlink, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { basename, dirname, extname, join, resolve } from 'node:path'
+import { Extensions } from './extensions'
+import { z } from 'zod'
+import { changeModel, mediaExtensions, type Event, type Provider } from '@widixo/core/shared/bridge'
+import { durationOf, type Media } from '@widixo/core/shared/model'
+import { directionSchema } from '@widixo/core/shared/direction'
+import { selectionSchema } from '@widixo/core/shared/production'
+import { acceptStory, lockScene, previewKey } from './production'
+import { canvas } from '@widixo/core/shared/edit/validation'
+import { toOtio, validateTimeline } from '@widixo/core/shared/edit'
+import { assist } from './codex/agent'
+import { CodexClient } from './codex/client'
+import { Guidance } from './codex/guidance'
+import { LiveExtensions } from './extensions/updates'
+import { turnOptions } from './codex/options'
+import { probeMedia } from './perception'
+import { Tools } from './tools'
+import { canRead } from './media'
+import { sourcePreview } from './source-preview'
+import type { Store } from './store'
+import { run } from './process'
+import { checkOriginal, workshopStatus, workspaceRoot } from './workshop/engine'
+import { CompanionHost } from './companion/host'
+import { UpdateService } from './updates/service'
+import { Dependencies } from './dependencies/manager'
+
+const name = z.string().trim().min(1).max(80)
+const message = (e: unknown) =>
+  e instanceof z.ZodError
+    ? e.issues.map((i) => i.path.join('.') + ' ' + i.message).join(', ')
+    : e instanceof Error
+      ? e.message
+      : String(e)
+
+export class Controller {
+  readonly updates = new UpdateService()
+  restarting = false
+  readonly tools: Tools
+  readonly extensions: Extensions
+  readonly companion: CompanionHost
+  private task?: AbortController
+  private guidance?: Guidance
+  private monitors = new Map<boolean, { task: AbortController; requestId?: string }>()
+  private sources = new Map<
+    boolean,
+    { task: AbortController; requestId: string; projectId: string; media: Media }
+  >()
+  private previews = new Map<
+    string,
+    { output: Promise<string>; task: AbortController; waiting: Set<AbortSignal> }
+  >()
+  private clients = new Set<CodexClient>()
+  private catalog: Provider = { connected: false, label: '', models: [] }
+  constructor(
+    readonly store: Store,
+    readonly window: BrowserWindow,
+  ) {
+    this.tools = new Tools(store)
+    this.extensions = new Extensions(dirname(store.root))
+    this.companion = new CompanionHost(this)
+    void this.companion.restore()
+    store.onChange = (value) => this.emit({ type: 'state', value })
+  }
+  private emit = (event: Event) => {
+    if (event.type === 'state') {
+      const { project } = event.value
+      for (const { task, media, projectId } of this.sources.values())
+        if (
+          projectId !== project.id ||
+          !project.media.some((m) => m.id === media.id && m.path === media.path)
+        )
+          task.abort()
+    }
+    if (event.type === 'progress' && event.value && this.guidance?.steerId)
+      event = { type: 'progress', value: { ...event.value, steerId: this.guidance.steerId } }
+    this.companion.publish(event)
+    if (!this.window.isDestroyed()) this.window.webContents.send('change', event)
+  }
+  dispose() {
+    this.task?.abort()
+    this.companion.dispose()
+    for (const monitor of this.monitors.values()) monitor.task.abort()
+    for (const source of this.sources.values()) source.task.abort()
+    for (const c of this.clients) c.stop()
+  }
+  private async provider(login = false) {
+    let value: Provider = { connected: false, label: 'Disconnected', models: [] }
+    if (this.store.settings.linked) {
+      const client = new CodexClient(this.store.root)
+      this.clients.add(client)
+      try {
+        await client.connect()
+        if (login) await client.signIn((url) => shell.openExternal(url))
+        value = await client.info()
+      } catch (e) {
+        value.label = message(e)
+      } finally {
+        client.stop()
+        this.clients.delete(client)
+      }
+    }
+    if (!this.store.settings.linked) value = { connected: false, label: 'Disconnected', models: [] }
+    this.catalog = value
+    this.emit({ type: 'provider', value })
+    return value
+  }
+  private async job<T>(
+    label: string,
+    fn: (signal: AbortSignal, progress: (fraction: number) => void) => Promise<T>,
+    kind?: 'export',
+  ) {
+    if (this.task || this.restarting) throw new Error('Wait for the current task or stop it first.')
+    const task = (this.task = new AbortController())
+    const progress = (fraction?: number) =>
+      this.emit({ type: 'progress', value: { label, fraction, kind } })
+    progress()
+    try {
+      return await fn(task.signal, progress)
+    } catch (e) {
+      throw new Error(task.signal.aborted ? 'Stopped' : message(e))
+    } finally {
+      this.task = undefined
+      this.emit({ type: 'progress', value: null })
+    }
+  }
+
+  private async choose(multiple = true) {
+    const result = await dialog.showOpenDialog(this.window, {
+      properties: multiple ? ['openFile', 'multiSelections'] : ['openFile'],
+      filters: [{ name: 'Media', extensions: mediaExtensions }],
+    })
+    return result.filePaths
+  }
+  async import(paths: string[]) {
+    if (!paths.length) return
+    return this.job('Importing media', async (signal, progress) => {
+      const items: Media[] = [],
+        failed: string[] = []
+      for (const path of new Set(paths)) {
+        signal.throwIfAborted()
+        if (this.store.project.media.some((m) => m.path === path)) continue
+        try {
+          if (!mediaExtensions.includes(extname(path).slice(1).toLowerCase()))
+            throw new Error('Unsupported file type')
+          await checkOriginal(this.store, path)
+          items.push(await probeMedia(path, this.store.cache, signal))
+        } catch (e) {
+          failed.push(basename(path) + ' · ' + message(e))
+        }
+        progress((items.length + failed.length) / paths.length)
+      }
+      signal.throwIfAborted()
+      if (items.length) this.store.putMedia(items)
+      if (failed.length) throw new Error(failed.join('\n'))
+    })
+  }
+
+  // Library playback has its own lifetime. It can run during an agent edit
+  // without interrupting the monitor or acquiring the editing job lock.
+  stopSourcePreview(phone: boolean, requestId?: string) {
+    const current = this.sources.get(phone)
+    if (current && (!requestId || requestId === current.requestId)) current.task.abort()
+  }
+  private async previewSource(media: Media, phone: boolean, requestId: string) {
+    this.stopSourcePreview(phone)
+    const task = new AbortController()
+    this.sources.set(phone, { task, requestId, projectId: this.store.project.id, media })
+    try {
+      const file = await sourcePreview(media, this.store.cache, task.signal)
+      return task.signal.aborted ? null : { file }
+    } catch {
+      if (task.signal.aborted) return null
+      throw new Error('Could not prepare this source. Check the file and FFmpeg on the host.')
+    } finally {
+      if (this.sources.get(phone)?.task === task) this.sources.delete(phone)
+    }
+  }
+
+  // Preview chunks keep seeking responsive on long sequences. Reuse unchanged
+  // chunks across launches and undo, including the source modification times.
+  private async preview(time: number, phone: boolean, requestId?: string) {
+    this.monitors.get(phone)?.task.abort()
+    const monitor = new AbortController()
+    this.monitors.set(phone, { task: monitor, requestId })
+    const { signal } = monitor
+    const { project, cache } = this.store
+    const duration = durationOf(project.timeline)
+    if (!duration) return null
+    const start = Math.floor(Math.min(Math.max(time, 0), Math.max(0, duration - 0.001)) / 30) * 30
+    const length = Math.min(30, duration - start)
+    const digest = await previewKey(project)
+    const reviewed = join(cache, 'review-' + digest + '.mp4')
+    const file = join(cache, 'monitor-' + digest + '-' + start + '.mp4')
+    if (signal.aborted) return null
+    if (existsSync(reviewed)) return { file: reviewed, start: 0, length: duration }
+    if (!existsSync(file)) {
+      // A simultaneous desktop and phone preview shares one encode. Seeking
+      // cancels only that screen's subscription while the other is watching.
+      let render = this.previews.get(file)
+      if (!render) {
+        const task = new AbortController()
+        const output = this.tools
+          .output(project, 'preview', task.signal, () => {}, {
+            time: start,
+            duration: length,
+            output: file,
+          })
+          .finally(() => {
+            if (this.previews.get(file) === render) this.previews.delete(file)
+          })
+        render = { output, task, waiting: new Set() }
+        this.previews.set(file, render)
+      }
+      const { task, waiting, output } = render
+      waiting.add(signal)
+      signal.addEventListener(
+        'abort',
+        () => {
+          waiting.delete(signal)
+          if (!waiting.size && this.previews.get(file) === render) {
+            this.previews.delete(file)
+            task.abort()
+          }
+        },
+        { once: true },
+      )
+      try {
+        await output
+      } catch (e) {
+        if (!signal.aborted) throw e
+      }
+      if (signal.aborted) return null
+    }
+    return { file, start, length }
+  }
+  async prune() {
+    const { cache } = this.store
+    const files = await Promise.all(
+      (await readdir(cache))
+        .filter((f) => f.endsWith('.mp4') || /^source-[a-f0-9]{64}\.(m4a|jpg)$/.test(f))
+        .map(async (f) => {
+          const path = join(cache, f)
+          return { path, ...(await stat(path)) }
+        }),
+    )
+    let total = 0
+    for (const file of files.sort((a, b) => b.mtimeMs - a.mtimeMs)) {
+      total += file.size
+      if (total > 1024 ** 3) await unlink(file.path).catch(() => {})
+    }
+  }
+
+  async relink(id: string, path: string) {
+    const old = this.tools.media(id)
+    return this.job('Relinking', async (signal) => {
+      await checkOriginal(this.store, path)
+      const replacement = await probeMedia(path, this.store.cache, signal)
+      if (
+        replacement.kind !== old.kind ||
+        replacement.duration + 1e-7 < old.duration ||
+        (!replacement.hasAudio && old.hasAudio)
+      ) {
+        throw new Error(
+          'Choose the same media type with at least the original duration and audio tracks.',
+        )
+      }
+      this.store.putMedia([{ ...replacement, id: old.id, context: old.context }])
+    })
+  }
+  async command(tool: string, a: Record<string, any>, phone = false) {
+    if (this.restarting) throw new Error('Widixo is restarting.')
+    const { store, tools } = this
+    const { project } = store
+    if (!phone)
+      switch (tool) {
+        case 'youtube_downloader':
+          return new Dependencies(dirname(store.root)).selected('yt-dlp')
+        case 'choose_downloader':
+        case 'reset_downloader':
+          return this.job('Updating YouTube downloader', async (signal) => {
+            const dependencies = new Dependencies(dirname(store.root))
+            let path: string | undefined
+            if (tool === 'choose_downloader') {
+              const result = await dialog.showOpenDialog(this.window, {
+                title: 'Choose a trusted yt-dlp executable',
+                properties: ['openFile'],
+                filters: process.platform === 'win32' ? [{ name: 'yt-dlp', extensions: ['exe'] }] : [],
+              })
+              if (result.canceled || !result.filePaths[0]) return dependencies.selected('yt-dlp')
+              path = result.filePaths[0]
+            }
+            await dependencies.select('yt-dlp', path, signal)
+            return dependencies.selected('yt-dlp')
+          })
+        case 'skill_inspect':
+          return this.extensions.skills.inspect(z.string().parse(a.id))
+        case 'skill_install':
+          return this.job('Installing skills', (signal) =>
+            this.extensions.skills.installPackage(
+              z.string().parse(a.package),
+              signal,
+              z.string().optional().parse(a.category),
+            ),
+          )
+        case 'skill_import':
+          return this.job('Importing skill', async () => {
+            const result = await dialog.showOpenDialog(this.window, {
+              properties: ['openFile'],
+              filters: [{ name: 'Markdown skill', extensions: ['md'] }],
+            })
+            if (!result.canceled && result.filePaths[0])
+              return this.extensions.skills.install(result.filePaths[0])
+          })
+        case 'skill_save':
+          return this.job('Saving skill', () =>
+            this.extensions.skills.save(
+              z.string().parse(a.name),
+              z.string().parse(a.description),
+              z.string().parse(a.content),
+              z.string().optional().parse(a.id),
+              z.string().optional().parse(a.category),
+            ),
+          )
+        case 'skill_category':
+          return this.job('Updating skill', () =>
+            this.extensions.skills.setCategory(z.string().parse(a.id), z.string().parse(a.category)),
+          )
+        case 'skill_enable':
+          return this.job('Updating skill', () =>
+            this.extensions.skills.setEnabled(z.string().parse(a.id), z.boolean().parse(a.enabled)),
+          )
+        case 'skill_remove':
+          return this.job('Removing skill', () => this.extensions.skills.remove(z.string().parse(a.id)))
+        case 'server_list':
+          return this.extensions.servers.details()
+        case 'server_connect':
+          return this.job('Checking MCP server', (signal) => this.extensions.servers.connect(a, signal))
+        case 'server_refresh':
+          return this.job('Checking MCP tools', (signal) =>
+            this.extensions.servers.refresh(z.uuid().parse(a.id), signal, a.headers),
+          )
+        case 'server_allow':
+          return this.job('Saving MCP tools', () =>
+            this.extensions.servers.allow(z.uuid().parse(a.id), a.allowed),
+          )
+        case 'server_enable':
+          return this.job('Updating MCP server', () =>
+            this.extensions.servers.enable(z.uuid().parse(a.id), z.boolean().parse(a.enabled)),
+          )
+        case 'server_sign_out':
+          return this.job('Signing out of MCP', () =>
+            this.extensions.servers.signOut(z.uuid().parse(a.id)),
+          )
+        case 'server_remove':
+          return this.job('Removing MCP server', () =>
+            this.extensions.servers.remove(z.uuid().parse(a.id)),
+          )
+        case 'editor_ready':
+          return this.updates.ready()
+        case 'check_update':
+        case 'choose_updates':
+          return this.updates.check(this.window, tool === 'choose_updates')
+        case 'apply_update':
+          if (this.companion.busy)
+            throw new Error('Wait for the phone transfer to finish before updating.')
+          return this.job('Verifying update', async (signal, progress) => {
+            const version = await this.updates.stage(z.string().parse(a.version), signal, progress)
+            signal.throwIfAborted()
+            if (this.companion.busy)
+              throw new Error('Wait for the phone transfer to finish before restarting.')
+            this.restarting = true
+            try {
+              await this.updates.restart(version)
+            } catch (error) {
+              this.restarting = false
+              throw error
+            }
+          })
+        case 'open_workshop': {
+          const error = await shell.openPath(await workspaceRoot(store))
+          if (error) throw new Error('Could not open the project folder.')
+          return true
+        }
+        case 'companion_status':
+          return this.companion.status
+        case 'companion_start':
+          return this.companion.start(z.string().parse(a.ip))
+        case 'companion_web_start':
+          return this.companion.startWeb()
+        case 'companion_web_stop':
+          return this.companion.stopWeb()
+        case 'companion_certificate': {
+          const certificate = this.companion.webCertificate()
+          const result = await dialog.showSaveDialog(this.window, {
+            title: 'Save the public web companion certificate',
+            defaultPath: 'Widixo-' + this.companion.status.address?.split(':')[0] + '.cer',
+            filters: [{ name: 'Public certificate', extensions: ['cer'] }],
+          })
+          if (result.filePath && !result.canceled) {
+            if (!certificate.equals(this.companion.webCertificate()))
+              throw new Error('The web certificate changed. Save it again.')
+            await writeFile(result.filePath, certificate)
+          }
+          return this.companion.status
+        }
+        case 'companion_stop':
+          this.companion.stop()
+          return this.companion.startup(false)
+        case 'companion_startup':
+          return this.companion.startup(z.boolean().parse(a.enable))
+        case 'companion_decide':
+          return this.companion.decide(
+            z.string().parse(a.code),
+            z.boolean().parse(a.accept),
+            z.boolean().optional().parse(a.remember),
+          )
+        case 'companion_revoke':
+          return this.companion.revoke(z.uuid().optional().parse(a.id))
+      }
+    switch (tool) {
+      case 'extensions':
+        return this.extensions.catalog(phone)
+      case 'state':
+        return store.snapshot
+      case 'workshop_status':
+        return workshopStatus(store, AbortSignal.timeout(20000))
+      case 'prepare_workshop':
+        return this.job('Preparing production tools', (signal) => workshopStatus(store, signal, true))
+      case 'provider':
+        return this.provider()
+      case 'cancel':
+        this.task?.abort()
+        return
+      case 'answer_brief':
+      case 'steer': {
+        if (!this.guidance || this.task?.signal.aborted)
+          throw new Error('The assistant has finished. Send a new request.')
+        if (tool === 'answer_brief') return this.guidance.answer(a)
+        return this.guidance.steer(a)
+      }
+      case 'source_preview':
+        return this.previewSource(
+          tools.media(z.string().parse(a.mediaId)),
+          phone,
+          z.uuid().parse(a.requestId),
+        )
+      case 'stop_source_preview':
+        return this.stopSourcePreview(phone, z.uuid().parse(a.requestId))
+      case 'preview':
+        return this.preview(
+          z.number().parse(a.time),
+          phone,
+          z.string().max(80).optional().parse(a.requestId),
+        )
+      case 'stop_preview': {
+        // The phone can deliver a previous section's cancellation after the next request.
+        const monitor = this.monitors.get(phone)
+        if (monitor && monitor.requestId === a.requestId) monitor.task.abort()
+        return
+      }
+      case 'engines':
+        return Promise.all(
+          ['ffmpeg', 'ffprobe'].map(async (c) => {
+            try {
+              return (await run(c, ['-version'])).toString().split(' ').slice(0, 3).join(' ')
+            } catch {
+              return c + ' unavailable'
+            }
+          }),
+        )
+      case 'reveal':
+        if (canRead(store, a.file) || store.messages.some((m) => m.file === a.file)) {
+          if (!existsSync(a.file)) throw new Error('This file is no longer available.')
+          shell.showItemInFolder(a.file)
+        }
+        return
+      case 'exports':
+        return shell.openPath(store.exports)
+      case 'tour_done':
+        store.configure({ tourDone: true })
+        return
+    }
+    if (this.task) throw new Error('Wait for the current task or stop it first.')
+    switch (tool) {
+      case 'link':
+        store.configure({ linked: z.boolean().parse(a.linked) })
+        return this.provider()
+      case 'login':
+        store.configure({ linked: true })
+        return this.provider(true)
+      case 'model':
+        store.configure(changeModel(this.catalog, store.settings, z.string().max(150).parse(a.model)))
+        return
+      case 'save_inference': {
+        // Validate the complete selection before publishing a single state update.
+        const selection = z
+          .strictObject({
+            model: z.string().max(150),
+            effort: z.string().max(80),
+            serviceTier: z.string().max(80),
+          })
+          .parse(a)
+        turnOptions(this.catalog, selection)
+        store.configure(selection)
+        return
+      }
+      case 'inference': {
+        const field = z.enum(['effort', 'serviceTier']).parse(a.field)
+        const value = z.string().max(80).parse(a.value)
+        const patch = { [field]: value }
+        if (value) turnOptions(this.catalog, { ...store.settings, ...patch })
+        store.configure(patch)
+        return
+      }
+      case 'create':
+        store.create(name.parse(a.name))
+        return
+      case 'switch':
+        store.switch(a.id)
+        return
+      case 'rename':
+        return store.rename(name.parse(a.name))
+      case 'import':
+        return this.import(await this.choose())
+      case 'remove_media':
+        return store.removeMedia(a.id)
+      case 'context':
+        return store.putMedia([{ ...tools.media(a.id), context: z.string().max(3000).parse(a.context) }])
+      case 'relink': {
+        const [path] = await this.choose(false)
+        if (!path) return
+        return this.relink(a.id, path)
+      }
+      case 'clear_chat':
+        return store.clearChat()
+      case 'remove_checkpoint':
+        return store.removeCheckpoint(a.id)
+      case 'save_direction':
+        return store.saveDirection(
+          z
+            .strictObject({
+              name,
+              direction: directionSchema,
+              id: z.string().min(1).optional(),
+              version: z.int().positive().optional(),
+            })
+            .parse(a),
+        )
+      case 'remove_direction':
+        return store.removeDirection(z.string().min(1).parse(a.id))
+      case 'discard_storyboard': {
+        store.requireStory(z.uuid().parse(a.revision))
+        return store.stage()
+      }
+      case 'lock_scene':
+        return lockScene(
+          store,
+          z.uuid().parse(a.revision),
+          z.string().min(1).parse(a.id),
+          z.boolean().parse(a.locked),
+        )
+      case 'review_storyboard':
+        return this.job('Reviewing rough cut', (signal, p) =>
+          new Tools(store).execute({ tool, args: { revision: z.uuid().parse(a.revision) } }, signal, p),
+        )
+      case 'apply_storyboard':
+        return this.job('Checking preview', () => acceptStory(store, z.uuid().parse(a.revision)))
+      case 'set_renderer': {
+        const renderer = z.enum(['quick', 'production']).parse(a.renderer)
+        if (renderer === 'quick' && project.timeline.clips.some((c) => c.scene || c.envelope?.length))
+          throw new Error('Layered scenes and volume automation require Production.')
+        return store.commit({
+          ...project.timeline,
+          ...canvas.parse({ width: a.width, height: a.height, fps: a.fps }),
+          renderer,
+        })
+      }
+      case 'suggest_direction': {
+        if (!project.timeline.clips.length) throw new Error('Choose an edited timeline first.')
+        if (!store.settings.linked) throw new Error('Link Codex in Settings first.')
+        const turn = new Tools(store, undefined, true)
+        const options = turnOptions(this.catalog, store.settings)
+        const prompt =
+          'Suggest a creative template from my current cut. Inspect the approved sequence, scene reasons, framing, musical timing and observed edits. Call set_direction exactly once with all nine fields, using conditional rules and fallbacks suitable for unrelated footage. Omit all names, places, source details, quoted text, dialogue, lyrics and timecodes. Leave choices open when the evidence is weak. This is a read-only suggestion for my review. Do not claim it was saved.'
+        await this.job('Reading editorial decisions', (signal) =>
+          assist(turn, prompt, signal, this.emit, options),
+        )
+        if (!turn.suggestion)
+          throw new Error(
+            'Codex did not return a complete suggestion. Your original rules are still editable.',
+          )
+        return turn.suggestion
+      }
+      case 'assist': {
+        const prompt = z.string().trim().min(1).max(16000).parse(a.prompt)
+        const requestId = z.uuid().optional().parse(a.requestId)
+        if (!store.settings.linked) throw new Error('Link Codex CLI in Settings first.')
+        // Validation failures must reach the composer without consuming the draft.
+        const options = turnOptions(this.catalog, store.settings)
+        const turn = new Tools(store, selectionSchema.optional().parse(a.selection))
+        turn.show = (value) => this.emit({ type: 'view', value })
+        const mediaIds = z.array(z.string().min(1)).max(2000).optional().parse(a.mediaIds)
+        if (mediaIds?.length) {
+          const allowed = new Set(turn.production.pool.map((m) => m.id))
+          if (new Set(mediaIds).size !== mediaIds.length || mediaIds.some((id) => !allowed.has(id)))
+            throw new Error('Review the selected media before sending.')
+        }
+        if (a.revision) {
+          store.requireStory(z.uuid().parse(a.revision))
+          turn.production.resume()
+        }
+        try {
+          await this.job('Connecting to Codex', async (signal) => {
+            const extra = await this.extensions.prepare(
+              turn.production.project,
+              prompt,
+              a.selection || a.revision ? undefined : a.references,
+              signal,
+            )
+            try {
+              const updates = new LiveExtensions(this.extensions, () => turn.production.project, signal)
+              const guidance = (this.guidance = new Guidance(store, updates))
+              guidance.begin()
+              await assist(
+                turn,
+                prompt,
+                signal,
+                this.emit,
+                options,
+                {
+                  time: a.time,
+                  clipId: a.clipId,
+                  mediaIds,
+                },
+                requestId,
+                extra,
+                guidance,
+              )
+            } finally {
+              const current = this.guidance
+              this.guidance = undefined
+              await current?.updates?.close()
+              await extra?.mcp.close()
+            }
+          })
+        } catch (e) {
+          store.log({ role: 'error', text: message(e) })
+        } finally {
+          void this.provider()
+        }
+        return
+      }
+      case 'export': {
+        const otio = a.format === 'otio'
+        const ext = otio ? 'otio' : 'mp4'
+        const filename = project.name.replace(/[<>:"/\\|?*]/g, '_') + '.' + ext
+        const { filePath } = phone
+          ? { filePath: join(store.exports, 'cutline-' + randomUUID() + '.' + ext) }
+          : await dialog.showSaveDialog(this.window, {
+              defaultPath: filename,
+              filters: [{ name: otio ? 'OpenTimelineIO' : 'H.264 video', extensions: [ext] }],
+            })
+        if (!filePath) return false
+        if (extname(filePath).toLowerCase() !== '.' + ext)
+          throw new Error('Choose a .' + ext + ' destination.')
+        if (project.media.some((m) => resolve(m.path).toLowerCase() === resolve(filePath).toLowerCase()))
+          throw new Error('Choose a path different from the original media.')
+        const errors = validateTimeline(project)
+        if (errors.length) throw new Error(errors.join('\n'))
+        return this.job(
+          'Exporting ' + (phone ? filename : basename(filePath)),
+          async (signal, progress) => {
+            if (otio) await writeFile(filePath, JSON.stringify(toOtio(project), null, 2))
+            else await tools.output(project, 'final', signal, progress, { output: filePath })
+            if (phone) return { file: filePath, name: filename }
+            shell.showItemInFolder(filePath)
+            return filePath
+          },
+          'export',
+        )
+      }
+      default: {
+        const execute = (signal: AbortSignal, progress?: (fraction: number) => void) =>
+          tools.execute({ tool, args: a }, signal, progress)
+        const heavy = [
+          'import_youtube',
+          'generate_music',
+          'analyze_music',
+          'detect_beats',
+          'detect_downbeats',
+          'detect_scenes',
+          'analyze_motion',
+          'track_object',
+          'inspect_frames',
+          'discover_moments',
+          'annotate_moment',
+          'music_map',
+          'transcribe',
+          'render_preview',
+          'render_frame',
+          'render_final',
+        ]
+        try {
+          return heavy.includes(tool)
+            ? await this.job(tool.replaceAll('_', ' '), execute)
+            : await execute(new AbortController().signal)
+        } catch (e) {
+          throw new Error(message(e))
+        }
+      }
+    }
+  }
+}

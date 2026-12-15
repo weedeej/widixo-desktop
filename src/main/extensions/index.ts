@@ -1,0 +1,77 @@
+import { z } from 'zod'
+import type { Project } from '@widixo/core/shared/model'
+import type { ExtensionCatalog, Reference } from '@widixo/core/shared/extensions'
+import { parseReferences, referenceOptions } from '@widixo/core/shared/composer'
+import { SkillLibrary } from './skills'
+import { ServerLibrary } from './servers'
+import { McpTurn } from './mcp'
+
+const selection = z
+  .array(
+    z.strictObject({
+      kind: z.enum(['skill', 'media', 'clip', 'server']),
+      id: z.string().min(1).max(160),
+      label: z.string().min(1).max(500),
+    }),
+  )
+  .max(24)
+
+export interface TurnExtensions {
+  references: Reference[]
+  guides: Awaited<ReturnType<SkillLibrary['read']>>[]
+  mcp: McpTurn
+}
+
+export class Extensions {
+  readonly skills: SkillLibrary
+  readonly servers: ServerLibrary
+  constructor(root: string) {
+    this.skills = new SkillLibrary(root)
+    this.servers = new ServerLibrary(root)
+  }
+  async catalog(phone = false): Promise<ExtensionCatalog> {
+    const [skills, servers] = await Promise.all([this.skills.list(), this.servers.list()])
+    return phone
+      ? { skills: skills.filter((s) => s.enabled), servers: servers.filter((s) => s.enabled) }
+      : { skills, servers }
+  }
+  async prepare(
+    project: Project,
+    prompt: string,
+    raw: unknown,
+    signal: AbortSignal,
+    attached?: ReadonlySet<string>,
+  ): Promise<TurnExtensions | undefined> {
+    // Only the new composer supplies these IDs. Never infer a grant from a
+    // template prompt, a previous turn, a filename or an old companion client.
+    if (raw === undefined) return
+    const picked = selection.safeParse(raw)
+    if (!picked.success) throw new Error('Review the mentions in this message and try again.')
+    const youtube = /\b(?:youtu\.be\/|youtube(?:-nocookie)?\.com\/|youtube\b)/i.test(prompt)
+    if (!picked.data.length && !youtube) return
+    const catalog = await this.catalog()
+    const references = parseReferences(prompt, referenceOptions(project, catalog), picked.data)
+    if (references.some((r) => !picked.data.some((p) => p.id === r.id && p.kind === r.kind)))
+      throw new Error('The mention list changed. Check your choices before sending.')
+    const mcp = new McpTurn()
+    const guides = []
+    try {
+      if (
+        youtube &&
+        !references.some((r) => r.kind === 'skill' && r.id === 'builtin:youtube') &&
+        catalog.skills.some((s) => s.id === 'builtin:youtube' && s.enabled)
+      )
+        guides.push(await this.skills.read('builtin:youtube'))
+      for (const ref of references) {
+        signal.throwIfAborted()
+        if (ref.kind === 'skill') guides.push(await this.skills.read(ref.id))
+        if (ref.kind === 'server' && !attached?.has(ref.id))
+          await this.servers.attach(mcp, ref.id, signal)
+      }
+      return { references, guides, mcp }
+    } catch (error) {
+      await mcp.close()
+      throw error
+    }
+  }
+}

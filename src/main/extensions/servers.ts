@@ -1,0 +1,304 @@
+import { safeStorage, shell } from 'electron'
+import { mkdir, readFile, writeFile, rename, unlink } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { isAbsolute, join } from 'node:path'
+import { z } from 'zod'
+import type { ServerDetails, ServerItem } from '@widixo/core/shared/extensions'
+import { discover, type McpTurn } from './mcp'
+import { OAuthSession, SignInError, type OAuthGrant, type OpenBrowser } from './oauth'
+
+function safeUrl(value: string) {
+  try {
+    const url = new URL(value)
+    return (
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash &&
+      (url.protocol === 'https:' ||
+        (url.protocol === 'http:' && ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)))
+    )
+  } catch {
+    return false
+  }
+}
+const config = z.strictObject({
+  name: z
+    .string()
+    .trim()
+    .max(64)
+    .regex(
+      /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/,
+      'Use a short lowercase server name starting with a letter. Use digits and hyphens without spaces.',
+    ),
+  description: z.string().trim().max(500),
+  transport: z.enum(['http', 'stdio']),
+  url: z.string().trim().max(2048),
+  command: z.string().trim().max(2048),
+  args: z
+    .array(
+      z
+        .string()
+        .max(4096)
+        .regex(/^[^\0\r\n]*$/),
+    )
+    .max(100),
+  env: z
+    .array(
+      z
+        .string()
+        .max(100)
+        .regex(/^[A-Za-z_][A-Za-z_0-9]*$/, 'Use environment variable names only.'),
+    )
+    .max(50),
+})
+const headerList = z
+  .array(
+    z.strictObject({
+      name: z
+        .string()
+        .trim()
+        .max(128)
+        .regex(/^[A-Za-z][A-Za-z0-9_-]*$/),
+      value: z
+        .string()
+        .trim()
+        .min(1)
+        .max(8192)
+        .regex(/^[ -~]+$/),
+    }),
+  )
+  .max(24)
+function customHeaders(raw: unknown) {
+  const result = headerList.safeParse(raw)
+  if (!result.success)
+    throw new Error('Enter a name and a single-line value for each header. Use up to 24 headers.')
+  const used = new Set<string>()
+  for (const { name } of result.data) {
+    const key = name.toLowerCase()
+    if (
+      /^(accept|authorization|connection|content-length|content-type|cookie|expect|host|origin|referer|te|trailer|transfer-encoding|upgrade)$|^(mcp-|proxy-|sec-)/.test(
+        key,
+      )
+    )
+      throw new Error('Widixo manages the ' + name + ' header. Choose a different header name.')
+    if (used.has(key)) throw new Error('Enter each custom header name only once.')
+    used.add(key)
+  }
+  return result.data
+}
+const input = config.extend({
+  headers: z.unknown().optional(),
+  token: z
+    .string()
+    .trim()
+    .max(8192)
+    .regex(/^[!-~]*$/)
+    .optional(),
+})
+const saved = config.extend({
+  id: z.uuid(),
+  enabled: z.boolean(),
+  secret: z.string().optional(),
+  oauth: z.string().optional(),
+  headers: z.string().optional(),
+  headerCount: z.number().int().min(0).max(24).optional(),
+  tools: z.array(z.strictObject({ name: z.string(), description: z.string(), fingerprint: z.string() })),
+  allowed: z.array(z.string()).max(48),
+})
+type Entry = z.infer<typeof saved>
+function summary({ id, name, description, enabled }: Entry): ServerItem {
+  return { id, name, description, enabled }
+}
+function details({ secret, oauth, headers, tools, ...entry }: Entry): ServerDetails {
+  return {
+    ...entry,
+    hasToken: !!secret,
+    hasOAuth: !!oauth,
+    headerCount: entry.headerCount ?? 0,
+    tools: tools.map(({ name, description }) => ({ name, description })),
+  }
+}
+function find(entries: Entry[], id: string) {
+  const entry = entries.find((item) => item.id === id)
+  if (!entry) throw new Error('This server is no longer available.')
+  return entry
+}
+const encryption = {
+  async seal(value: string) {
+    if (
+      !(await safeStorage?.isAsyncEncryptionAvailable()) ||
+      (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')
+    )
+      throw new Error('Encrypted credential storage is unavailable.')
+    return (await safeStorage.encryptStringAsync(value)).toString('base64')
+  },
+  async open(value: string) {
+    try {
+      return (await safeStorage.decryptStringAsync(Buffer.from(value, 'base64'))).result
+    } catch {
+      throw new Error('Cannot unlock this credential. Remove the server and reconnect.')
+    }
+  },
+}
+
+// Mutations run in the controller's exclusive job. Only desktop commands can
+// change credentials, launch a new program or grant access to its tools.
+export class ServerLibrary {
+  private directory: string
+  private file: string
+  constructor(
+    root: string,
+    private vault = encryption,
+    private openBrowser: OpenBrowser = (url) => shell.openExternal(url),
+  ) {
+    this.directory = join(root, 'extensions')
+    this.file = join(this.directory, 'servers.json')
+  }
+  private async load(): Promise<Entry[]> {
+    try {
+      return z.array(saved).parse(JSON.parse(await readFile(this.file, 'utf8')))
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw new Error('Could not read the MCP settings on this desktop.')
+    }
+  }
+  private async save(entries: Entry[]) {
+    await mkdir(this.directory, { recursive: true })
+    const tmp = this.file + '.' + randomUUID()
+    try {
+      await writeFile(tmp, JSON.stringify(entries), { mode: 0o600, flag: 'wx' })
+      await rename(tmp, this.file)
+    } finally {
+      await unlink(tmp).catch(() => {})
+    }
+  }
+  async list() {
+    return (await this.load()).map(summary)
+  }
+  async details() {
+    return (await this.load()).map(details)
+  }
+  private async connection(entry: Entry, interactive: boolean) {
+    const { secret, oauth, headers, headerCount, tools, allowed, enabled, id, ...connection } = entry
+    const token = secret ? await this.vault.open(secret) : undefined
+    const values = headers ? customHeaders(JSON.parse(await this.vault.open(headers))) : []
+    if (token || entry.transport !== 'http') return { ...connection, token, headers: values }
+    const grant: OAuthGrant | undefined = oauth ? JSON.parse(await this.vault.open(oauth)) : undefined
+    const session = new OAuthSession(
+      new URL(entry.url),
+      grant,
+      async (next) => {
+        try {
+          const encrypted = await this.vault.seal(JSON.stringify(next))
+          if (!interactive) {
+            // Agents can renew a grant, never create or restore a removed one.
+            const entries = await this.load()
+            const current = find(entries, id)
+            if (!entry.oauth || current.oauth !== entry.oauth) throw new Error('Grant changed')
+            current.oauth = encrypted
+            await this.save(entries)
+          }
+          entry.oauth = encrypted
+        } catch {
+          throw new SignInError(
+            'Cannot save the OAuth sign-in securely. Reconnect from desktop Settings.',
+          )
+        }
+      },
+      interactive ? this.openBrowser : undefined,
+    )
+    return { ...connection, headers: values, oauth: session }
+  }
+  private async setHeaders(entry: Entry, raw: unknown) {
+    const headers = customHeaders(raw)
+    if (headers.length && entry.transport !== 'http')
+      throw new Error('Custom headers are only available for HTTP servers.')
+    entry.headers = headers.length ? await this.vault.seal(JSON.stringify(headers)) : undefined
+    entry.headerCount = headers.length
+    entry.oauth = undefined
+  }
+  async connect(raw: unknown, signal: AbortSignal) {
+    const { token, headers, ...info } = input.parse(raw)
+    if (info.transport === 'http') {
+      if (!safeUrl(info.url))
+        throw new Error(
+          'Use an HTTPS endpoint or HTTP on localhost. Leave credentials, queries and fragments out of the URL.',
+        )
+      info.command = ''
+      info.args = []
+      info.env = []
+    } else {
+      if (
+        !info.command ||
+        /[\0\r\n]/.test(info.command) ||
+        (!isAbsolute(info.command) && !/^[\w.-]+$/.test(info.command))
+      )
+        throw new Error('Choose an executable name or its full path. Enter arguments separately.')
+      if (token) throw new Error('Use named environment variables for local servers.')
+      info.url = ''
+    }
+    const entries = await this.load()
+    if (entries.some((s) => s.name === info.name))
+      throw new Error('Choose a different name for this server.')
+    const id = randomUUID()
+    const secret = token ? await this.vault.seal(token) : undefined
+    const entry: Entry = { ...info, id, secret, tools: [], allowed: [], enabled: false }
+    if (headers !== undefined) await this.setHeaders(entry, headers)
+    entry.tools = await discover(await this.connection(entry, true), join(this.directory, id), signal)
+    signal.throwIfAborted()
+    await this.save([...entries, entry])
+    return details(entry)
+  }
+  async refresh(id: string, signal: AbortSignal, headers?: unknown) {
+    const entries = await this.load()
+    const entry = find(entries, id)
+    if (headers !== undefined) await this.setHeaders(entry, headers)
+    entry.tools = await discover(await this.connection(entry, true), join(this.directory, id), signal)
+    signal.throwIfAborted()
+    entry.allowed = []
+    entry.enabled = false
+    await this.save(entries)
+    return details(entry)
+  }
+  async signOut(id: string) {
+    const entries = await this.load()
+    const entry = find(entries, id)
+    if (!entry.oauth) throw new Error('This server has no saved OAuth sign-in.')
+    entry.oauth = undefined
+    entry.allowed = []
+    entry.tools = []
+    entry.enabled = false
+    await this.save(entries)
+    return details(entry)
+  }
+  async allow(id: string, names: unknown) {
+    const entries = await this.load()
+    const entry = find(entries, id)
+    const allowed = [...new Set(z.array(z.string()).max(48).parse(names))]
+    if (allowed.some((name) => !entry.tools.some((tool) => tool.name === name)))
+      throw new Error('Review the available tools again.')
+    entry.allowed = allowed
+    entry.enabled = !!allowed.length
+    await this.save(entries)
+  }
+  async enable(id: string, enabled: boolean) {
+    const entries = await this.load()
+    const entry = find(entries, id)
+    if (enabled && !entry.allowed.length) throw new Error('Choose at least one tool first.')
+    entry.enabled = enabled
+    await this.save(entries)
+  }
+  async remove(id: string) {
+    const entries = await this.load()
+    find(entries, id)
+    await this.save(entries.filter((s) => s.id !== id))
+  }
+  async attach(turn: McpTurn, id: string, signal: AbortSignal) {
+    const entry = find(await this.load(), id)
+    const grants = entry.tools.filter((t) => entry.allowed.includes(t.name))
+    if (!entry.enabled || !grants.length)
+      throw new Error('Select tools and enable the server in Settings first.')
+    await turn.attach(await this.connection(entry, false), join(this.directory, id), grants, signal)
+  }
+}

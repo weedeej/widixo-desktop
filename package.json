@@ -1,0 +1,61 @@
+{
+  "name": "@widixo/desktop",
+  "version": "0.10.0",
+  "description": "Widixo native video editor and companion host",
+  "private": true,
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/weedeej/widixo-desktop.git"
+  },
+  "engines": {
+    "node": ">=22.16.0"
+  },
+  "productName": "Widixo",
+  "cutline": {
+    "bridge": 1,
+    "androidVersionCode": 9
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "npm run typecheck && node scripts/build.mjs",
+    "start": "node scripts/build.mjs --start",
+    "package": "npm run build && node scripts/package.mjs",
+    "companion": "npm --prefix ../widixo-companion run android && npm run build && node scripts/package.mjs --host"
+  },
+  "main": "dist/main.cjs",
+  "dependencies": {
+    "@fontsource-variable/inter": "^5.2.5",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@remotion/renderer": "4.0.549",
+    "driver.js": "^1.3.6",
+    "jose": "6.3.1",
+    "lucide-react": "^1.0.0",
+    "node-forge": "^1.4.4",
+    "qrcode.react": "^4.2.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "remotion": "4.0.549",
+    "undici": "7.30.5",
+    "yaml": "^2.9.1",
+    "zod": "^4.1.0",
+    "@widixo/core": "file:../widixo-core"
+  },
+  "devDependencies": {
+    "@remotion/bundler": "4.0.549",
+    "@resvg/resvg-js": "^2.6.2",
+    "@types/node": "^22.15.0",
+    "@types/node-forge": "^1.3.14",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "electron": "43.1.1",
+    "esbuild": "^0.27.0",
+    "playwright-core": "1.65.1",
+    "prettier": "^3.6.2",
+    "resedit": "^3.1.1",
+    "tsx": "^4.20.0",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.0",
+    "@widixo/companion": "file:../widixo-companion"
+  }
+}

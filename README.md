@@ -1,0 +1,227 @@
+<img src="docs/icon.png" width="72" height="72" alt="Widixo">
+
+# Widixo
+
+A video editor with a persistent timeline, an editing assistant and deterministic rendering. You can change any cut in the inspector, undo it or restore a saved checkpoint.
+
+This repository contains the Windows host. Check out [widixo-core](https://github.com/weedeej/widixo-core) and [widixo-companion](https://github.com/weedeej/widixo-companion) beside it. The host builds the shared editor and paired web client from those npm packages. The [standalone web editor](https://github.com/weedeej/widixo-web) renders on the browser device.
+
+## Run
+
+On Windows, open the stable launcher at `release/Widixo-Desktop/Widixo.exe`. From a downloaded kit, extract everything into a writable folder and open the top-level Widixo launcher in the host folder. Keep its `versions` directory in place. FFmpeg and FFprobe must be on PATH. The release manifests carry Widixo's signature. Windows executables do not have an Authenticode certificate, so obtain the initial copy from a trusted source.
+
+To build from source, install Node.js 22.16+ and npm, then run these commands in the repo.
+
+```powershell
+npm ci
+npm start
+```
+
+Manual editing, local analysis, instrumental music, saving creative templates and export work without a Codex account. To generate a rough cut or suggest creative rules, install Codex CLI (`npm install -g @openai/codex`) and link it in Settings. Widixo uses your existing CLI login or starts its browser sign-in. Set `CUTLINE_CODEX` to the absolute path of a native Codex executable for a custom installation. The [app-server interface](https://developers.openai.com/codex/app-server/) uses experimental dynamic tools.
+
+## Preview media
+
+On Android and the web companion, drag the divider below the preview up to give the selected panel the full workspace. Drag it down to restore the preview. In a side-by-side layout, drag left to expand and right to restore. You can also tap the divider. Hiding the preview pauses playback. Switching panels keeps your layout until you change projects.
+
+Click a media card in **Media**, or tap a card in **Library** on the companion. A video or audio file opens in its own player with playback and seek controls. Photos open at a larger size. If your device cannot decode the original, the desktop creates a compatible preview and caches it for later. Closing the player cancels any pending preview conversion. The timeline and running agent are unaffected. In selection mode, tapping a card selects it.
+
+## Select media in order
+
+Open **Media** on desktop or **Library → Media** on Android or the web. Choose **Select**, then pick sources in the order you want. The numbers on the thumbnails show that order. Select a source again to remove it and renumber the rest. On desktop, Ctrl-click toggles a source and Shift-click extends the selection from the last pick. Search to narrow the list. **All shown** and **Clear shown** affect only the current matches. Relink missing files before selecting them.
+
+- **Add to timeline** appends the selection in order on each track. Photos and videos go to Video, and audio files go to Audio. One Undo removes the batch.
+- **Assistant** puts numbered sources above the message box. Remove any unwanted chips, then describe the edit. Try “Use these shots in order, trim the pauses and keep the last reaction.” The assistant can still see the project context.
+- **Templates** starts a rough cut with the selected media as its source pool. Review the pool before starting.
+
+## Import from YouTube
+
+Use **Media → YouTube** for one public video or Short. Paste the full link, then choose **MP4** for video or **M4A**, **MP3** or **WAV** for audio. MP4 defaults to a maximum height of 1080 pixels. For an excerpt, enter absolute seconds in **Start** and **End**. For example, enter 70 and 80 for the ten seconds starting at 1 minute 10 seconds. A timestamp in the link is ignored. Leave both fields blank for the whole recording.
+
+Choose **Import** to add the converted copy to Media. The Windows host downloads the source, converts it with FFmpeg and saves the result under `projects/downloads/<projectId>`. The excerpt starts at zero in Widixo. Back up these copies with the project. Playlists, ongoing live streams and sign-in prompts are unsupported. Keep the source download under 8 GiB. If YouTube requires sign-in, import an authorized local file instead.
+
+To find a source, ask Assistant a question such as “Search YouTube for the Blender Foundation’s Big Buck Bunny trailer and show me three links.” To use a result, ask for an import or a cut. Widixo skips license checks unless requested.
+
+The desktop host sends search terms directly to YouTube using yt-dlp. Search requires no browser, extension, signed-in account or separate Codex turn. Assistant receives public video titles, links, channels and durations when available. The default is five results, with up to twelve per search. Searching leaves your media library unchanged. If search is unavailable, you can still supply a public video link.
+
+You can also give Assistant a direct link and ask for a specific excerpt or audio format. Widixo includes the [YouTube guide](assets/skills/youtube.md) automatically for links when the skill is enabled. You can select it with `$youtube`. On first use, the desktop downloads the [pinned official release](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12), verifies its length and SHA-256 digest, and caches it under the application profile’s tools/yt-dlp version directory. Choose an existing executable under **Settings → Local processing** to override that download. Neither the installer nor the source repository carries the executable.
+
+## Assistant shortcuts and extensions
+
+Open Assistant on the desktop or a paired phone. Type a prefix or tap its button. Search by typing, then use the arrow keys and Enter or tap a match. Remove a mention with the × on its chip. Settings has a searchable category list. Use Ctrl+F within Settings to find a category, model, skill or server.
+
+- `/` opens commands. Try `/beat`, `/review` or `/rough-cut` to insert an editable brief. Read it, add details and press Send. Commands like `/model`, `/export`, `/skills` and `/mcp` open the corresponding controls.
+- `@` selects a project source, an individual timeline clip or an enabled MCP server. Widixo resolves the mention to an ID before sending. Mentioned visual sources get priority in the initial storyboard samples. Other project context remains available.
+- `$` selects editing guidance for this request. Try `$remotion-audio`. Selected instructions go to Codex with the request. Skills work without MCP.
+
+### Skills
+
+In **Settings → Skills**, filter by category or search for a guide. Built-in guides are grouped under **Remotion** and **Media**. On the desktop you can create, install, categorize and disable skills. Enabled skills are also available on paired devices.
+
+- **New skill** saves your own Markdown instructions. Choose an existing category or type a new one. Personal skills default to **Personal**.
+- **Import Markdown** copies one trusted UTF-8 file up to 64 KiB. A `SKILL.md` can include YAML `name` and `description` fields. Importing a single file leaves linked files behind.
+- **Install package** accepts `owner/repository`, an HTTPS source, or `owner/repository@skill`. You can also paste a command such as `npx skills add vercel-labs/skills --skill find-skills`. Choose a category and select **Install**. Existing skills with the same name are skipped. Open an installed skill to review its instructions and references or change its category with **Save category**.
+
+Use only sources you trust. Package installation needs Node.js, npm, npx, Git and internet access on the desktop. Widixo runs the [skills CLI](https://github.com/vercel-labs/skills/blob/main/docs/commands.md) in a temporary directory and saves a local copy in its own library. Packages can include Markdown and text references that the assistant reads on demand when you select the skill. Scripts, hooks and binary assets are excluded. A package that depends on them may have limited functionality.
+
+### Optional MCP tools
+
+Widixo ships with an empty server list. No asset service is connected. In **Settings → MCP servers** on the desktop, add a server you trust.
+
+- For **Streamable HTTP**, enter an HTTPS endpoint. HTTP also works on localhost. Leave **Bearer token** blank to detect OAuth automatically. If the provider requires sign-in, finish in the desktop browser. Public servers can connect without sign-in. You can supply a bearer token directly if the service provides one.
+- Turn on **Custom headers** for extra HTTP fields such as `X-API-Key`. Enter up to 24 distinct names and single-line values. Widixo manages fields such as `Authorization` and `Cookie`. Tokens, OAuth credentials and custom header values are encrypted on the desktop.
+- For **stdio**, enter the executable, one argument per line and any extra environment variables by name. Arguments are saved in plain text. Keep secrets out of arguments, URLs and descriptions.
+
+Connecting or refreshing contacts the service or starts the program to list tools. **Local programs run directly on the desktop with your account's permissions.** Review the tools and save your selection to enable the server. Refreshing resets approval. Disable a server to keep its settings while hiding it from the assistant.
+
+To replace saved headers, open the server, choose **Change custom headers**, re-enter the full set and choose **Reconnect and review**. Switching off headers before reconnecting removes the saved set. **Sign out** clears local OAuth credentials and tool approvals. To revoke access at the provider, use its account settings. To change the endpoint or bearer token, remove and add the server again.
+
+Mention `@your-server` for each request that should use those tools. A paired phone can use enabled servers and skills. Management and credentials stay on the desktop. Only the approved tools from mentioned servers are offered for that turn. Their arguments go to the server and results can go to Codex. Tools may take external actions or incur charges. Chat records a short activity summary. Changes to a tool's schema, description or annotations require a new review. This integration supports MCP tools, including text and image results. It does not automatically import returned URLs or files. Each message accepts 24 mentions, including up to five skills and four servers, with up to 48 approved tools combined.
+
+## Creative templates and production
+
+1. Open **Media → Discover moments** to search or annotate candidate shots. Leave the search empty for ranked highlights. Thumbnails, motion and music measurements are cached on the host. The assistant can request closer samples and a music map with local tempo, accents and confidence.
+2. In **Templates**, choose **Cinematic memories** or one of your saved creative templates. Review the guidance, choose the media pool and add any constraints for this project. **Make rough cut** starts a Codex turn and leaves the live edit in place. You can also ask Assistant to make a film from the project.
+3. Select **Review rough cut** in Assistant or Templates. Click a scene to seek, read its source interval and editorial reason, or lock it before requesting revisions. Check any timing or framing notes. The preview must match the current edit, sources and template version before you can apply it. Recheck after changes. The draft keeps its own copy of the direction when the library changes.
+4. Choose **Apply cut** or **Replace timeline**. One Undo restores the previous cut. Select a shot and edit its layers, motion, editorial notes and sound in the Inspector. A draft and its locks stay in the project until applied or discarded.
+5. Choose **Templates → Save** to review the reusable rules. A production cut supplies its own direction. Older edits can supply measurable patterns. **Suggest rules with Codex** is an optional read-only analysis turn. Review the suggestions for private references before saving. Only the approved name and rule fields enter the shared library. Per-shot explanations, analysis, source ranges and linked files stay in the project.
+
+You can also ask “Save this cut as a template called Quiet weekends.” The assistant supplies only a generic name. Widixo captures the current cut’s creative direction or derives patterns from the timeline, such as typical shot length, framing, transitions and the balance between music and camera sound. It leaves out source files, media notes, transcripts, observations and shot-by-shot decisions. Review the reusable wording in **Templates** before using it in another project.
+
+Widixo 0.9.0 removes fixed layout templates. To keep an exact version of a timeline in its original project, choose **Checkpoints → Save checkpoint**.
+
+### Understanding the footage
+
+For a new assistant rough cut, Widixo surveys the selected photos and videos in batches. Without a selection the survey covers the project library. It includes quiet images and reports unavailable files. Large libraries take more time and model input. Select a smaller source pool in **Templates** to focus the search.
+
+The assistant groups related moments by event and records observations tied to sampled source times. Each selected shot and visual layer must have an observation and samples covering its source interval. The assistant checks a separate soundtrack using music analysis, a generated beat grid or a transcript. Direct assistant edits check newly introduced material without requiring a survey of the whole library. Manual edits stay available and older drafts can still open.
+
+In **Review rough cut**, expand **Story context** for the narrative and coverage, then **Source notes** under a scene for observations, uncertain details and sample times. Sampling can miss a quick reaction. It cannot verify the assistant's interpretation or anyone’s identity. Give important background in the project brief or media notes. Ask for corrections before applying the cut.
+
+### Rendering
+
+New projects and production drafts default to **Production · Remotion**. Existing projects keep their original renderer. Select the aspect ratio above the monitor to open **Canvas** and switch between Production and **Quick edit · FFmpeg**. Adding layers or volume envelopes enables Production. The editor prevents switching to Quick while these features are in use.
+
+The Windows host ships a prebuilt React composition, headless renderer, fonts and a native compositor. Production uses Remotion for animated layers, photo arrangements, graphics, titles and fades. FFmpeg prepares frame-aligned sources, mixes audio and finishes the MP4. Allow temporary disk space for intermediate media. The [Remotion license](https://www.remotion.dev/docs/license) applies. The built-in timeline worker honors `REMOTION_LICENSE_KEY` when configured. See [Remotion render reporting](https://www.remotion.dev/docs/telemetry).
+
+### Production workspace
+
+Timeline production and previews run directly on the host through the packaged Remotion renderer and FFmpeg. Docker is unnecessary. For custom compositions, install Node.js and npm, then open **Settings → Production workspace** to prepare the pinned dependencies. Python and Bash use the host’s installations when needed.
+
+The desktop asks for approval before running custom code, installing project dependencies or executing a custom composition. Approval covers the current editing request, including requests from companions. Scripts can access the network and files with your user permissions. Only approve trusted projects and requests. Routine timeline edits and renders do not need this permission.
+
+### Background tasks and reviews
+
+For a larger edit, Assistant can assign up to three background subagents at once. Try “Have one subagent draft captions and another plan the beat cuts while you organize the shots.” Each gets a focused task, selected source samples and any additional context the main editor supplies. Subagents can inspect those samples and the bundled Remotion guides to prepare shot lists, title copy, caption drafts, beat plans or Remotion code. They cannot edit the project, run code or delegate further work.
+
+The main editor can keep editing, wait for an individual result or cancel an assignment. It checks and applies the results. **Stop** cancels unfinished assignments. These tasks use additional tokens included in project usage.
+
+Assistant can also consult up to three independent read-only Codex reviewers at once about context, rhythm, direction or quality. Each receives the brief, a focused question and relevant samples or measurements. Reviews count toward project usage. Reviewers cannot edit the project. The read-only template extraction mode has no access to scripts, web research or parallel reviews.
+
+## Updates
+
+Widixo checks its local release folder on startup and every five minutes. Choose **Settings → Desktop updates → Check for updates** to check immediately. New versions also appear in the title bar. Save any unfinished text, finish transfers or renders, then choose **Update and restart**. The launcher waits for the new editor to load a project before switching versions. If verification or startup fails, the previous version reopens. Your project library and device settings live outside the installation.
+
+The local build watches the parent `release` folder. If you move the installation, select **Choose folder** and point it at that folder, a mounted shared release directory or a new extracted host folder containing `cutline-update.json`. There is no public server or store account. Only changed files need to come from the release folder. Reserve space for the full new version locally. Older versions are kept for recovery.
+
+For developers, increment the package version for each distribution. Keep `cutline.androidVersionCode` unchanged for editor and host changes. Increase it for native Android releases. Increase `cutline.bridge` when the editor requires an incompatible native API, and ship a new native version at the same time. Run `npm run companion` to create a signed host, publish the local feed and build the companion. The first build creates the permanent desktop installation. Later releases leave it running. Use `npm run build` for iterative work.
+
+Back up the private update key in `%USERPROFILE%\.cutline\signing\updates.pem` and the separate Android signing keystore in `../widixo-companion/android/.signing/debug.jks`. Keep both outside release archives and source control. Use `CUTLINE_RELEASE_KEY` to supply an existing private RSA key on another build computer. Losing the update key breaks update continuity.
+
+## Web companion (PWA)
+
+Use Widixo in a browser on another computer, tablet or phone. The Windows desktop hosts the editor on your network and does the processing. Keep it running while editing. Both companions share your active project. Only one companion can be connected at a time.
+
+1. In **Settings → Companion devices** on Windows, choose the adapter on your trusted private network. Click **Start host**, then **Start web app**. The browser uses HTTPS on port 49462. The Android app keeps its own connection on port 49461. Keep both ports off the public internet. The loopback address works on this computer only.
+2. Choose **Save certificate** and transfer the public `.cer` file privately to the device. Open **How to trust it**. Check the SHA-256 fingerprint against the desktop before trusting it. A trusted root affects the device's security. If you cannot verify the file, or if a browser warning remains, stop and check the address and certificate.
+3. Scan the QR code or open the full web address. The QR code contains only the address. Choose **Install Widixo** for [browser-specific installation options](https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Guides/Making_PWAs_installable) or continue in the browser. If installing, open the installed app before pairing. A browser tab and an installed app can have separate sessions.
+4. Enter a device name and choose **Connect**. Match the full code on both screens and approve it within 90 seconds on the desktop. **Allow once** lasts for this session. **Trust and connect** lets this browser return while the host is running. Only approve a device you trust with your media, edits and linked Codex account.
+5. Use **Library → Import** to copy media to the host. Use **Export → Save to device → Download** for a finished file. The browser loads the current editor from the host when you reopen it. Only the offline notice and its icon are stored by the service worker. Editing needs a connection.
+
+The web editor keeps the page steady during pinches, double taps and typing. Use **Zoom in**, **Zoom out** and **Fit timeline** to change the timeline scale. Browser keyboard zoom shortcuts still work. After a desktop update, reopen the web app or reload its tab.
+
+### Local certificate setup
+
+- **Windows** — Open the certificate, select **Install Certificate** for the current user and choose the [Trusted Root Certification Authorities store](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/trusted-root-certification-authorities-certificate-store).
+- **Android** — Use the device's [certificate settings](https://support.google.com/pixelphone/answer/2844832?hl=en) to install the file as a CA certificate if your device allows it. The native Android companion needs no certificate installation.
+- **iPhone or iPad** — Install the certificate profile in Settings. Follow [Apple's certificate trust instructions](https://support.apple.com/en-us/102390) to enable full trust under **General → About → Certificate Trust Settings**. In Safari use **Share → Add to Home Screen**. No sideloading or Developer Mode is needed for the web app.
+
+Widixo generates a certificate for the selected IP, discards the issuer's private key and uses encrypted OS storage for the server key. If secure storage is unavailable, the desktop identifies the certificate as temporary. A new address, certificate expiry or loss of the saved key requires a fresh trust check. Remove unused Widixo roots in your device settings. A stable local IP avoids changing the installed app's address.
+
+**Stop web app** keeps Android available. **Stop host** stops both listeners and disables automatic startup. **Forget device** revokes a trusted connection. Disconnect before switching devices. If you closed the browser first, you can end its session on the desktop. Starting the web app with automatic startup enabled also enables its automatic restart on that adapter.
+
+## Android companion
+
+On 0.6.0 or newer, update the desktop and reconnect the phone. The existing APK receives the signed editor automatically. For a first install or a pre-0.6.0 build, install `../widixo-companion/release/Widixo-Companion.apk`. Close the previous Windows host, use the stable launcher, then open **Settings → Companion devices**. Choose your Wi-Fi adapter, select **Start host**, and enter the displayed Android address on the phone. If upgrading from a pre-0.6.0 host, forget its old pairing on the phone first. Compare the codes, then choose **Trust and connect** to remember this phone. Enable **Start this host when Widixo opens** for automatic reconnection on the same adapter and address.
+
+When the companion connects, it checks for a newer signed editor and retrieves changed assets from the host. Normal interface and editing updates require no APK installation. If a new native companion is needed, the phone offers it for your approval and Android confirms installation.
+
+Both screens share the active project. The computer stores uploads and runs Codex, analysis, preview generation and final renders. You can save finished exports to the phone. See [Android setup and build instructions](https://github.com/weedeej/widixo-companion/blob/main/android/README.md) for pairing, permissions, file locations and troubleshooting.
+
+Python is optional. See the [analysis guide](src/main/perception/README.md) for OpenCV tracking, local Whisper transcription, the optional model download, and how to interpret musical sections.
+
+## Assistant controls
+
+### Creative brief and steering
+
+When you send an editing request, Codex first considers your prompt, recent dialogue and a project overview, including the canvas, current direction and counts of shots and sources. This separate read-only step uses tokens even if the edit can proceed immediately. Straightforward tasks, clear follow-ups and requests to proceed without questions can go straight to editing.
+
+When creative choices remain open, Codex writes five questions for your request. In **Creative brief**, type your own answer or pick an option when offered. **Skip** leaves one choice open. **Use your judgment** skips the entire brief, and **Use answers so far** submits a partial brief. You can revisit answers before choosing **Continue**. **Stop** cancels the request.
+
+Drag the top of **Creative brief** down or tap its heading to check your footage before answering. Escape and Android Back do the same. The assistant waits while you browse. Select the **Creative brief** bar at the bottom to return to the same question with your answers intact. Unsubmitted answers stay on that screen until the request ends or you reload.
+
+During an edit, type a correction such as “Keep the original sound during the toast.” **Stop** changes to **Send** as you type. Clear the box to get **Stop** back. You can also use `/` commands, `$` skills and `@` mentions for media, clips or enabled MCP servers. The approved tools and guides you add become available for this edit. While the assistant is working, `/checkpoint` and `/export` prepare messages for you to send. Completed changes remain in place. To roll them back, stop the edit and use **Undo** or restore a checkpoint.
+
+You can ask Assistant to select sources, seek to a moment, open the Inspector, switch renderers, rename the project, save a template or export an OTIO edit list. For a rough cut, review the preview first. An explicit request to apply that reviewed cut lets the assistant replace the timeline. A changed draft needs a new review and approval.
+
+### Model and usage
+
+Open **Assistant** and select the model name below the message box. You can change the model, reasoning level and speed tier there or in **Settings**. Choose **Save** to apply all three choices together. The dialog closes after the host confirms the update. Both devices share these preferences across projects. When Widixo cannot verify a default, it shows that the CLI controls the choice. A failed validation leaves your draft in the composer. The available options come from the linked CLI. Switching models clears incompatible overrides. Select **CLI default** to inherit a setting, or **Standard** to request normal speed even if the CLI uses a faster tier. Faster tiers may consume more of your allowance. These choices leave the CLI configuration unchanged.
+
+**Settings → Project usage** shows the CLI's input and output totals. Input includes cached and uncached tokens. One turn can contain many model requests as the assistant invokes tools and reads results. The same context can count on successive requests. Widixo starts a fresh editing thread per request and records each thread’s last cumulative usage snapshot once. The turn total includes brief preparation, background subagents and specialist reviews. Usage stays with the project when chat is cleared. The last-turn breakdown and tool count begin with the first request reporting usage in 0.2.1. Older project files retain only totals.
+
+Consecutive calls to the same editing tool appear in a single activity row with a count. Expand the row to see the individual actions, failed attempts, and review links. The chat displays readable summaries while the agent still receives structured results.
+
+## Timeline controls
+
+Select **⋯** on Titles, Video, or Audio to shift every clip, close gaps, or clear that track. Video and Audio also support a uniform volume. A volume change replaces individual levels. Clearing a track leaves original media in the library. Each of these actions takes one Undo. The assistant has the same operations. Try “Clear the titles and leave the video and audio alone.”
+
+The **Keyframes** lane beneath Video shows zoom points. Select a diamond to jump to its exact position and open the clip’s Motion controls. A number marks nearby points. Choose one to edit it. Keyframes stay attached to their clip when you move or trim it.
+
+## Compose music
+
+Choose **Media → Compose music** on desktop or **Library → Media → Compose music** on Android or the web. Leave the prompt blank or try “Soft lo-fi in D minor at 84 BPM.” The local composer uses keywords and musical notation to infer style, mood, tempo, key and mode. **Key** and **Mode** start on **Auto**. Check the suggested settings before generating. Manual changes take priority over the prompt. **Reset choices** restores automatic interpretation.
+
+The duration starts at the length of the cut if it fits within 2 to 300 seconds. Choose **Generate music**. Open the new source to listen, then use **+** to put it on the audio track. The story notes include the seed and settings for recreating a take. A blank seed gives you a new variation.
+
+The assistant can do this too. Try “Compose an upbeat electronic instrumental at 120 BPM for this cut. Add it under the footage, keep the dialogue clear and check the beat sync.” To audition alternatives, ask for tracks in Media without changing the edit.
+
+The host synthesizes electronic, lo-fi, cinematic and funk instrumentals locally. It writes a 48 kHz stereo WAV under `projects/generated` and saves the exact beat grid for snapping. A track can run from 60 to 180 BPM. There are no vocals. Manual composition needs no account, Python installation, model download or music service. The linked Codex account is used when you ask the assistant. Keep the generated WAV files with your project backups.
+
+## Try an edit
+
+1. Open **Afterglow**, the included 12-second project. Press Space to play. Click a clip to open the inspector. Drag an edge to trim, drag into empty space to move, or drag the center over another shot to reorder.
+2. Click **24 beats** to inspect sync. Save a checkpoint from the history button before trying a different sequence.
+3. In Assistant, try “Find the shot with the sailboat. Add a short lower title just for that shot, then inspect a rendered frame.” Expand the activity entries to see the individual actions and their results. Stop cancels pending work. Edits that already succeeded remain undoable.
+4. Choose **Templates → Save** to keep the approach behind an approved edit. Read through the proposed principles and give them a reusable name.
+5. Click the project name to create a blank project. Drop in new media, click each source to add story notes, and select the template you saved. The assistant chooses shots to fit the new material.
+6. **Export** writes H.264/AAC MP4 at canvas size or OpenTimelineIO JSON referencing the source files. OTIO preserves tracks, gaps, source ranges and speed segments. Other editors may ignore title generators and Widixo-specific style metadata.
+
+The question-mark button opens shortcuts and replays the skippable tour. Space toggles playback, arrows step by frame, S splits, Delete leaves a gap, and Shift+Delete closes it. Ctrl+Z and Ctrl+Shift+Z undo and redo.
+
+## Data and processing
+
+- The project name menu switches local projects. On Windows, data lives in `%APPDATA%/Widixo/projects`. Set `CUTLINE_HOME` to an absolute directory to isolate another profile. Back up the projects folder **and** your original media.
+- Files imported from the desktop stay in place. Android and web uploads, YouTube downloads and generated music have their own copies in the host profile. Use **Relink** after moving or replacing media to rebuild its poster and clear old analysis. The replacement must cover the original duration and streams. Removing a source from the library drops undo entries that depended on it. Current cuts and checkpoints must release the source first.
+- Project JSON stores the media index, notes, analysis, current timeline, pending storyboard, up to 100 undo entries, checkpoints, project usage and recent conversation. A sibling temporary file is flushed before each replacement. Moment annotations are separate files in the project folder. Templates and preferences live in the library index.
+- Widixo protects the opening request, current draft brief and recent feedback when older tool activity rolls out of the 400-entry chat log. Clearing chat removes that conversation. Observations stay in a separate project file and can be recalled for later edits. Replacing a file or changing its media notes invalidates the associated observations. Creative templates carry only general direction.
+- A normal assistant turn includes editing instructions and tool definitions, your request, up to 10 project messages including the brief and recent feedback, the project name, filenames, source properties and notes, analysis summaries, timeline, selected media, selected clip and playhead. Starting a creative template sends its rules, selected source pool, project background and canvas dimensions. Up to five visual sources, prioritizing selections and mentions, each contribute an image or sampled storyboard when available. A full survey can send sampled images from every selected visual source to Codex. Tools can return additional frames, preview sheets, analysis, transcripts, observations, storyboards, this project’s checkpoint names and dates, and creative rules saved across projects. Original files and app source code stay local. Account status, model discovery and limit checks use the CLI independently.
+- The monitor can reuse a reviewed rough cut. Otherwise it renders up to 30 seconds at a time at a maximum 960-pixel long edge. It can pause to prepare the next section. Preview MP4s are cached and trimmed to about 1 GiB at launch. Final renders use temporary space beside the destination, check geometry, frame count and audio duration, then replace the destination. Assistant exports have unique names under `projects/exports`.
+- A video clip can hold separately timed picture, graphic and text layers. The base clip supplies camera audio. Additional visual layers are silent. Use the soundtrack lane for separate sound. Zoom and volume interpolate linearly. Speed ramps use discrete rate changes. Review beat, musical section and tracking estimates against the actual output.
+
+## Develop
+
+Use matching revisions of all three repositories. Run `npm ci` again after changes to a sibling package. `npm run build` checks types and produces the editor, PWA and native render worker. `npm run package` builds the standalone Windows app. `npm run companion` builds Android and the signed host kit locally. Set `WIDIXO_ANDROID_KEYSTORE` to the existing Android test keystore before packaging upgrades.
+
+Fresh profiles use the Widixo app data folder. Existing Cutline profiles are opened in place, keeping their projects, pairings and credentials. `WIDIXO_HOME` overrides the path. Upgrading from an older launcher may require choosing the new host release folder once. The older internal executable name and update identifiers remain valid for signed updates.
+
+[Shared core](https://github.com/weedeej/widixo-core) owns the editing model, creative templates, project history, editor UI and common scene layout. [Host tools](src/main/tools.ts) add local analysis and rendering. [Assistant instructions](src/main/codex/instructions.ts) and [the turn loop](src/main/codex/agent.ts) run on the host.
