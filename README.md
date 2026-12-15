@@ -220,7 +220,7 @@ The question-mark button opens shortcuts and replays the skippable tour. Space t
 
 ## Develop
 
-Use matching revisions of all three repositories. Run `npm ci` again after changes to a sibling package. `npm run build` checks types and produces the editor, PWA and native render worker. `npm run package` builds the standalone Windows app. `npm run companion` builds Android and the signed host kit locally. Set `WIDIXO_ANDROID_KEYSTORE` to the existing Android test keystore before packaging upgrades.
+Use matching revisions of all three repositories. Run `npm ci` again after changes to a sibling package. `npm run build` checks types and produces the editor, PWA and native render worker. `npm run package` builds the standalone Windows app. `npm run companion` builds Android and the signed host kit locally. Android upgrades use the existing key at `../widixo-companion/android/.signing/debug.jks` by default. Set `WIDIXO_ANDROID_KEYSTORE` only when the key is elsewhere.
 
 Fresh profiles use the Widixo app data folder. Existing Cutline profiles are opened in place, keeping their projects, pairings and credentials. `WIDIXO_HOME` overrides the path. Upgrading from an older launcher may require choosing the new host release folder once. The older internal executable name and update identifiers remain valid for signed updates.
 
