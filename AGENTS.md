@@ -6,6 +6,18 @@ Use the sibling widixo-core checkout for shared editing logic and UI. The paired
 
 Run npm start for development. Keep signing keys, local models and built releases outside Git. Preserve existing user profiles, update signatures and device pairing compatibility.
 
+## Build and release
+
+For a completed product change, deliver a verified build unless the user narrows the scope. Skip version bumps, builds and restarts for documentation, instructions or tests alone unless requested.
+
+1. Coordinate with ../widixo-companion. Choose the next unused patch version by default, matching both package versions and lockfiles. Keep `cutline.androidVersionCode` and `cutline.bridge` aligned in both manifests. Increment the Android code for native shell or bridge changes. Increment the bridge for incompatible native API changes and ship a new native build with it.
+2. Refresh changed sibling packages with `npm ci` in their consumers, companion before desktop. Check the existing update signing key and Android keystore before packaging. Preserve both identities across upgrades.
+3. Run `npm run companion` here once. It builds the Android client, PWA and Windows host, signs the update manifests and updates the local feed. For iterative builds use `npm run build`. For a separate portable Windows build use `npm run package`.
+4. Create `release/Widixo-Companion-Kit-<version>.zip` containing the entire `release/Widixo-Host-<version>/` directory and the matching `../widixo-companion/release/Widixo-Companion-<version>.apk` at the ZIP root. Keep the launcher, versions directory, update manifests and hidden release files intact.
+5. Check the manifest signatures and file hashes, APK certificate continuity, bundled APK hash and ZIP layout. Verify the versioned launcher and changed behavior with an isolated profile. Distinguish signed update manifests from Windows Authenticode signing. The stable desktop installation may still run a previous version.
+
+Review and commit task changes separately in each affected repo. Push to the configured branches, verify the remote commits and check working trees for leftover changes. Preserve unrelated edits and repository visibility. Link verified deliverables and report any unfinished checks. Include absolute links to the new versioned launcher, APK and ZIP.
+
 ## Testing
 
 Run only targeted behavior checks for the change at hand. Do not run or save a full test suite or its output. Select individual test cases or a focused test file. Keep successful output to a short summary and inspect only the relevant failure details. Reuse passing results while the behavior and its dependencies are unchanged.
