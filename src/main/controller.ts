@@ -24,6 +24,7 @@ import { sourcePreview } from './source-preview'
 import type { Store } from './store'
 import { run } from './process'
 import { checkOriginal, workshopStatus, workspaceRoot } from './workshop/engine'
+import { HostApprovals } from './workshop/approvals'
 import { CompanionHost } from './companion/host'
 import { UpdateService } from './updates/service'
 import { Dependencies } from './dependencies/manager'
@@ -43,6 +44,11 @@ export class Controller {
   readonly extensions: Extensions
   readonly companion: CompanionHost
   private task?: AbortController
+  // Keep code, decision IDs and responses on the trusted desktop window.
+  private approvals = new HostApprovals((value) => {
+    if (!this.window.isDestroyed())
+      this.window.webContents.send('change', { type: 'host_approval', value } satisfies Event)
+  })
   private guidance?: Guidance
   private monitors = new Map<boolean, { task: AbortController; requestId?: string }>()
   private sources = new Map<
@@ -277,6 +283,15 @@ export class Controller {
     const { project } = store
     if (!phone)
       switch (tool) {
+        case 'pending_host_approval':
+          return this.approvals.pending
+        case 'answer_host_approval':
+          return this.approvals.answer(z.uuid().parse(a.id), z.boolean().parse(a.accept))
+        case 'host_access': {
+          if (this.task) throw new Error('Wait for the current task or stop it first.')
+          store.configure({ hostAccess: z.enum(['ask', 'full']).parse(a.mode) })
+          return
+        }
         case 'youtube_downloader':
           return new Dependencies(dirname(store.root)).selected('yt-dlp')
         case 'choose_downloader':
@@ -602,6 +617,7 @@ export class Controller {
         // Validation failures must reach the composer without consuming the draft.
         const options = turnOptions(this.catalog, store.settings)
         const turn = new Tools(store, selectionSchema.optional().parse(a.selection))
+        turn.confirmHost = this.approvals.request
         turn.show = (value) => this.emit({ type: 'view', value })
         const mediaIds = z.array(z.string().min(1)).max(2000).optional().parse(a.mediaIds)
         if (mediaIds?.length) {
@@ -687,6 +703,7 @@ export class Controller {
         const execute = (signal: AbortSignal, progress?: (fraction: number) => void) =>
           tools.execute({ tool, args: a }, signal, progress)
         const heavy = [
+          'import_url',
           'import_youtube',
           'generate_music',
           'analyze_music',

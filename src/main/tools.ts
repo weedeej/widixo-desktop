@@ -27,6 +27,7 @@ import { Production } from './production'
 import { type Selection } from '@widixo/core/shared/production'
 import { type Direction } from '@widixo/core/shared/direction'
 import type { Workshop } from './workshop/tools'
+import type { ConfirmHost } from './workshop/approvals'
 import type { SpecialistSession } from './codex/specialists'
 
 // esbuild replaces this flag in the cloud worker. Keep the require directly in
@@ -68,7 +69,7 @@ const catalog: ToolCatalog = {
     'Apply the already reviewed rough cut only when this user request explicitly approves it. New or changed drafts need a fresh approval.',
   ),
   export_otio: tool('Export an OpenTimelineIO edit list to the host exports folder on user request.'),
-  ...desktop?.youtubeTools,
+  ...desktop?.onlineTools,
 }
 export function dynamicTools(extractOnly = false) {
   return toolDefinitions(catalog, extractOnly)
@@ -79,6 +80,7 @@ export class Tools {
   private approvedCandidate?: string
   suggestion?: Direction
   workshop?: Workshop
+  confirmHost?: ConfirmHost
   specialists?: SpecialistSession
   private readonly workers = desktop && new desktop.Subagents()
   get subagents() {
@@ -138,7 +140,7 @@ export class Tools {
     const { context } = this
     if (
       desktop &&
-      (Object.hasOwn(desktop.assistantTools, key) || Object.hasOwn(desktop.youtubeTools, key))
+      (Object.hasOwn(desktop.assistantTools, key) || Object.hasOwn(desktop.onlineTools, key))
     )
       return desktop.execute(this, key, a, signal, progress)
     if (Object.hasOwn(discoveryTools, key)) {

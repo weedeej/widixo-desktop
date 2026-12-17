@@ -405,6 +405,9 @@ test('a matching desktop approval is required and a revoked device loses access'
   assert.equal((await command('state')).status, 200)
   for (const tool of [
     'companion_start',
+    'host_access',
+    'pending_host_approval',
+    'answer_host_approval',
     'companion_decide',
     'companion_startup',
     'companion_revoke',

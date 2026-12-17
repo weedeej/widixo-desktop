@@ -1,10 +1,13 @@
-import { dirname } from 'node:path'
+import { unlink } from 'node:fs/promises'
+import { dirname, extname } from 'node:path'
+import { z } from 'zod'
 import type { Result, Tools } from './tools'
 import { agentTools } from './codex/subagents'
 import { runSpecialists, specialistsTools } from './codex/specialists'
 import { reference, referenceTools } from './workshop/references'
 import { workshopTools } from './workshop/tools'
 import { importYoutube, searchYoutube, youtubeInput, youtubeSearchInput } from './youtube'
+import { downloadMedia } from './url-media'
 
 export { Subagents } from './codex/subagents'
 export { Workshop } from './workshop/tools'
@@ -16,7 +19,22 @@ export const assistantTools = {
   ...specialistsTools,
   ...agentTools,
 }
-export const youtubeTools = {
+export const onlineTools = {
+  import_url: {
+    description:
+      'Download a direct HTTPS audio, video or image into Media. Supply exactly one of handle (from an MCP result’s mediaLinks) or url (the user’s complete link). Optional name without extension. Returns a local mediaId.',
+    schema: z.strictObject({
+      url: z.string().trim().min(1).optional(),
+      handle: z.uuid().optional(),
+      name: z
+        .string()
+        .trim()
+        .min(1)
+        .max(80)
+        .regex(/^[^<>:"/\\|?*\p{C}]+$/u)
+        .optional(),
+    }),
+  },
   search_youtube: {
     description:
       'Search public YouTube videos with yt-dlp. Returns titles, URLs, channels and durations in seconds. Use import_youtube to download a result.',
@@ -37,6 +55,23 @@ export async function execute(
   progress: (fraction: number) => void,
 ): Promise<Result> {
   const { store, workshop, specialists } = tools
+  if (key === 'import_url') {
+    if (!args.url || args.handle) throw new Error('Choose one direct media link.')
+    const media = await downloadMedia(args.url, store, signal, progress)
+    try {
+      signal.throwIfAborted()
+      if (args.name) media.name = args.name + extname(media.path)
+      tools.production.addGenerated(media)
+    } catch (error) {
+      if (media.poster) await unlink(media.poster).catch(() => {})
+      await unlink(media.path).catch(() => {})
+      throw error
+    }
+    const { id: mediaId, name, kind, duration, width, height, hasAudio } = media
+    return {
+      data: { mediaId, name, kind, duration, width, height, hasAudio, activity: 'Imported ' + name },
+    }
+  }
   if (key === 'search_youtube') {
     if (!tools.context || !store.settings.linked)
       throw new Error('YouTube search requires an active editing assistant.')

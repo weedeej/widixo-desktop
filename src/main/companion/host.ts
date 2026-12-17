@@ -58,6 +58,7 @@ const commands = new Set([
   'inspect_frames',
   'generate_music',
   'import_youtube',
+  'import_url',
   'analyze_music',
   'detect_beats',
   'detect_downbeats',

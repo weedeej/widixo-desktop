@@ -12,6 +12,7 @@ import { workshopTools } from '../workshop/tools'
 import { referenceTools } from '../workshop/references'
 import { skillReference, skillReferenceTool } from '../extensions/skill-reference'
 import { mentionedTool } from '../extensions/updates'
+import { MediaLinks } from '../extensions/media-links'
 import type { Event, Tokens } from '@widixo/core/shared/bridge'
 import type { Media } from '@widixo/core/shared/model'
 import type { TurnExtensions } from '../extensions'
@@ -44,6 +45,7 @@ export async function assist(
   const lifetime = new AbortController()
   const signal = AbortSignal.any([caller, lifetime.signal])
   const results = new Results()
+  const mediaLinks = new MediaLinks()
   const { store } = tools
   if (!store.settings.linked) throw new Error('Link Codex CLI in Settings first.')
   const cwd = join(store.root, 'assistant')
@@ -233,6 +235,7 @@ export async function assist(
         liveTool ||
         tool === 'search_youtube' ||
         tool === 'import_youtube' ||
+        tool === 'import_url' ||
         Object.hasOwn(workshopTools, tool) ||
         Object.hasOwn(referenceTools, tool) ||
         Object.hasOwn(agentTools, tool) ||
@@ -256,7 +259,7 @@ export async function assist(
             ? guidance?.updates?.resolve(args)
             : extensions && external && { mcp: extensions.mcp, name: tool, args, tool: external }
           if (!call) throw new Error('Mention an enabled MCP server during this edit first.')
-          const result = await call.mcp.call(call.name, call.args, signal)
+          const result = await call.mcp.call(call.name, call.args, signal, mediaLinks)
           const activity = '@' + call.tool.server + ' · ' + call.tool.name.replaceAll('_', ' ')
           store.log({
             role: result.ok ? 'tool' : 'error',
@@ -269,6 +272,19 @@ export async function assist(
               { type: 'inputText', text: results.format(result.data) },
               ...result.images.map((imageUrl) => ({ type: 'inputImage', imageUrl })),
             ],
+          }
+        }
+        if (tool === 'import_url') {
+          const { handle, url } = args
+          if (typeof handle === 'string' && url === undefined) {
+            const resolved = mediaLinks.resolve(handle)
+            if (!resolved) throw new Error('Use a mediaLinks handle from this edit.')
+            args = { url: resolved, name: args.name }
+          } else if (
+            typeof url !== 'string' ||
+            !store.messages.some((m) => m.role === 'user' && m.text.includes(url))
+          ) {
+            throw new Error('Use the user’s exact link or a mediaLinks handle from this edit.')
           }
         }
         // Keep the previous name and time for the activity view, even if the

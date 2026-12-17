@@ -10,6 +10,7 @@ import { probeMedia } from '../perception'
 import { run } from '../process'
 import { checkOriginal, workshopStatus, workspaceRoot } from './engine'
 import { Workshop } from './tools'
+import { HostApprovals } from './approvals'
 
 test('scripts require an editing turn, an allowed pool and validated file and package names', async (t) => {
   const folder = await mkdtemp(join(tmpdir(), 'cutline workshop '))
@@ -51,7 +52,7 @@ test('scripts require an editing turn, an allowed pool and validated file and pa
   }
 })
 
-test('host scripts require a desktop decision for each editing turn and do not inherit secrets', async (t) => {
+test('each script requires its own desktop decision unless full access was granted', async (t) => {
   const folder = await mkdtemp(join(tmpdir(), 'host production '))
   const store = new Store(folder)
   t.after(() => rm(folder, { recursive: true, force: true, maxRetries: 4 }))
@@ -70,16 +71,58 @@ test('host scripts require a desktop decision for each editing turn and do not i
     delete process.env.WORKSHOP_TEST_KEY
   })
   await assert.rejects(invoke(), /not approved/)
-  let calls = 0
-  edit.workshop = new Workshop(edit, async () => {
-    calls++
-    return true
-  })
+  const approvals = new HostApprovals(() => {})
+  edit.confirmHost = approvals.request
+  edit.startAgent()
+  const write = edit.execute(
+    { tool: 'write_script', args: { path: 'greeting.js', content: 'console.log("Hi")' } },
+    t.signal,
+  )
+  const save = approvals.pending!
+  assert.equal(save.detail, 'console.log("Hi")')
+  approvals.answer(save.id, true)
+  await write
+  const first = invoke()
+  const pending = approvals.pending!
+  assert.match(pending.title, /Node.js/)
+  assert.equal(pending.detail, 'console.log(!!process.env.WORKSHOP_TEST_KEY)')
+  assert.throws(() => approvals.answer(save.id, true), /no longer pending/)
+  approvals.answer(pending.id, true)
+  assert.equal(((await first).data as { output: string }).output, 'false')
+  const second = invoke()
+  assert.notEqual(approvals.pending!.id, pending.id)
+  approvals.answer(approvals.pending!.id, false)
+  await assert.rejects(second, /not approved/)
+  store.configure({ hostAccess: 'full' })
+  edit.startAgent()
   assert.equal(((await invoke()).data as { output: string }).output, 'false')
   await invoke()
-  assert.equal(calls, 1)
+  assert.equal(approvals.pending, null)
+  assert.equal(new Store(folder).settings.hostAccess, 'full')
+  store.configure({ hostAccess: 'ask' })
   edit.startAgent()
-  await assert.rejects(invoke(), /not approved/)
+  const next = invoke()
+  approvals.answer(approvals.pending!.id, false)
+  await assert.rejects(next, /not approved/)
+})
+
+test('overlapping host actions wait for distinct decisions and cancellation clears the queue', async () => {
+  const shown: (string | undefined)[] = []
+  const approvals = new HostApprovals((action) => shown.push(action?.detail))
+  const a = new AbortController()
+  const b = new AbortController()
+  const first = approvals.request({ title: 'Run', detail: 'first' }, a.signal)
+  const second = approvals.request({ title: 'Run', detail: 'second' }, b.signal)
+  const third = approvals.request({ title: 'Run', detail: 'third' }, a.signal)
+  assert.deepEqual(shown, ['first'])
+  a.abort()
+  assert.equal(await first, false)
+  assert.equal(await third, false)
+  assert.deepEqual(shown, ['first', 'second'])
+  approvals.answer(approvals.pending!.id, true)
+  assert.equal(await second, true)
+  assert.equal(approvals.pending, null)
+  assert.deepEqual(shown, ['first', 'second', undefined])
 })
 
 test('host writes reject links, device names and accidental overwrites', async (t) => {

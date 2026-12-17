@@ -6,6 +6,7 @@ import { inspectFrames, probeMedia } from '../perception'
 import { inspectTimes } from '../perception/frames'
 import type { Tools, Result } from '../tools'
 import { Engine, workshopStatus, type Input } from './engine'
+import type { ConfirmHost } from './approvals'
 
 const relative = z
   .string()
@@ -24,7 +25,7 @@ export const workshopTools = {
   },
   run_script: {
     description:
-      'Run Node (ES module), Python or Bash in the host project workspace after desktop approval. CUTLINE_INPUTS maps supplied mediaIds to temporary read-only copies. Use relative output paths inside this workspace only. Limit output to essential findings. Set background to continue other work, then collect_job.',
+      'Run Node (ES module), Python or Bash in the project workspace under the desktop access setting. CUTLINE_INPUTS maps supplied mediaIds to temporary read-only copies. Use relative output paths inside this workspace only. Limit output to essential findings. Set background to continue other work, then collect_job.',
     schema: z.strictObject({
       language: z.enum(['bash', 'python', 'node']),
       code: text,
@@ -39,7 +40,7 @@ export const workshopTools = {
   },
   install_packages: {
     description:
-      'Install exact public npm name@version or PyPI name==version dependencies for this project. Requires desktop host approval. No npm lifecycle scripts or Python source builds.',
+      'Install exact public npm name@version or PyPI name==version dependencies for this project under the desktop access setting. No npm lifecycle scripts or Python source builds.',
     schema: z.strictObject({
       ecosystem: z.enum(['npm', 'pypi']),
       packages: z.array(z.string().min(1).max(120)).min(1).max(12),
@@ -75,42 +76,21 @@ interface Task {
   result: Promise<{ finish: Complete } | { error: unknown }>
 }
 
-async function confirmHostExecution() {
-  if (!process.versions.electron) return false
-  const { dialog }: typeof import('electron') = require('electron')
-  const { response } = await dialog.showMessageBox({
-    type: 'warning',
-    buttons: ['Cancel', 'Allow for this request'],
-    defaultId: 0,
-    cancelId: 0,
-    message: 'Allow the assistant to run code on this computer?',
-    detail:
-      'For this editing request, custom scripts, package installs and compositions can run with your user permissions. They can access your files and the network. Only allow requests and project code you trust. Standard timeline editing and export work without this permission.',
-  })
-  return response === 1
-}
-
 // Launching a job never updates the editor. Only a successful foreground
 // result or an explicit collection may add a source, serialized with edits.
 export class Workshop {
   private jobs = new Map<string, Task>()
   private engines = new Map<string, Engine>()
-  private approval?: Promise<boolean>
   constructor(
     private tools: Tools,
-    private confirm = confirmHostExecution,
+    private confirm: ConfirmHost | undefined = tools.confirmHost,
   ) {}
-  private async approve() {
-    this.approval ??= this.confirm()
-    if (!(await this.approval))
-      throw new Error('Host code was not approved. Continue with standard editor tools.')
-  }
   private engine() {
     const { production, store } = this.tools
     const scope = production.workspace
     let engine = this.engines.get(scope)
     if (!engine) {
-      engine = new Engine(store, scope, () => this.approve())
+      engine = new Engine(store, scope, this.confirm)
       this.engines.set(scope, engine)
     }
     return engine

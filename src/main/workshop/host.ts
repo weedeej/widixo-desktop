@@ -47,7 +47,7 @@ export interface Execution {
 }
 
 // Host scripts are NOT sandboxed. Only launch generated code after the desktop
-// user approves this editing turn. Avoid leaking inherited API keys, app
+// user authorizes the action or enables full access. Avoid leaking inherited API keys, app
 // configuration, proxy settings, preload flags, and package registry tokens.
 export async function runHost(command: string, args: string[], options: Execution) {
   const { cwd, home, signal, timeout = 15 * 60_000 } = options

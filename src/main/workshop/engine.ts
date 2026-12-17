@@ -20,6 +20,7 @@ import type { WorkshopStatus } from '@widixo/core/shared/bridge'
 import type { Store } from '../store'
 import type { Media } from '@widixo/core/shared/model'
 import { programs, runHost } from './host'
+import type { ConfirmHost } from './approvals'
 
 const version = '4.0.549'
 const app = process.versions.electron ? resolve(__dirname, '..') : resolve(__dirname, '../../..')
@@ -185,13 +186,14 @@ export class Engine {
   constructor(
     private store: Store,
     private scope: string,
-    private approve: () => Promise<void>,
+    private confirm: ConfirmHost | undefined,
   ) {
     this.id = store.project.id
   }
-  private async folder(signal: AbortSignal) {
+  private async folder(signal: AbortSignal, title: string, detail: string) {
     signal.throwIfAborted()
-    await this.approve()
+    if (this.store.settings.hostAccess !== 'full' && !(await this.confirm?.({ title, detail }, signal)))
+      throw new Error('Host code was not approved. Continue with standard editor tools.')
     signal.throwIfAborted()
     if (this.store.project.id !== this.id) throw new Error('The active project changed.')
     const folder = await directory(await workspaceRoot(this.store), digest(this.scope))
@@ -199,7 +201,8 @@ export class Engine {
     return folder
   }
   async write(path: string, text: string, replace: boolean, signal: AbortSignal) {
-    const dest = await checkedFile(await this.folder(signal), path, true)
+    const folder = await this.folder(signal, (replace ? 'Replace ' : 'Save ') + path + '?', text)
+    const dest = await checkedFile(folder, path, true)
     if (!replace) return writeFile(dest, text, { flag: 'wx', signal })
     // Atomic replacement cannot follow an existing link into a user file.
     const tmp = dest + '.' + randomUUID()
@@ -217,7 +220,11 @@ export class Engine {
         : /^[a-z0-9][\w.-]*==\d+(?:\.\d+){1,3}$/i
     if (!packages.length || packages.some((p) => !syntax.test(p) || /[\r\n]/.test(p)))
       throw new Error('Use exact public package versions, e.g. npm name@1.2.3 or PyPI name==1.2.3.')
-    const cwd = await this.folder(signal)
+    const cwd = await this.folder(
+      signal,
+      'Install ' + (ecosystem === 'npm' ? 'npm' : 'Python') + ' packages?',
+      packages.join('\n'),
+    )
     const { node, npm, python } = programs()
     await temporary(this.store, async (home) => {
       if (ecosystem === 'npm') {
@@ -269,7 +276,8 @@ export class Engine {
     })
   }
   async run(language: 'node' | 'python' | 'bash', inputs: Input[], code: string, signal: AbortSignal) {
-    const cwd = await this.folder(signal)
+    const runtime = { node: 'Node.js', python: 'Python', bash: 'Bash' }[language]
+    const cwd = await this.folder(signal, 'Run this ' + runtime + ' script on your computer?', code)
     const { node, python, bash } = programs()
     const exe = { node, python, bash }[language]
     if (!exe)
@@ -309,7 +317,7 @@ export class Engine {
     preview: boolean,
     signal: AbortSignal,
   ) {
-    const folder = await this.folder(signal)
+    const folder = await this.folder(signal, 'Run this custom composition?', entry + '\n' + composition)
     await checkedFile(folder, entry)
     await checkedFile(folder, output, true)
     await prepare(this.store, signal)
@@ -335,7 +343,7 @@ export class Engine {
     )
   }
   async encode(input: string, options: string[], output: string, signal: AbortSignal) {
-    const cwd = await this.folder(signal)
+    const cwd = await this.folder(signal, 'Import this workspace file?', input)
     const src = await checkedFile(cwd, input)
     const { ffmpeg } = programs()
     if (!ffmpeg) throw new Error('Install FFmpeg on the host.')

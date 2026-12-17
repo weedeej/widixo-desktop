@@ -11,6 +11,7 @@ import {
 import { version } from '../../../package.json'
 import type { ServerConfig, ServerHeader } from '@widixo/core/shared/extensions'
 import type { OAuthSession } from './oauth'
+import { MediaLinks } from './media-links'
 
 export interface Connection extends ServerConfig {
   token?: string
@@ -200,7 +201,7 @@ export class McpTurn {
   lookup(name: string) {
     return this.bound.get(name)
   }
-  async call(id: string, args: Record<string, unknown>, signal: AbortSignal) {
+  async call(id: string, args: Record<string, unknown>, signal: AbortSignal, links = new MediaLinks()) {
     const found = this.bound.get(id)
     if (!found) throw new Error('Mention an enabled server and choose its tools in Settings first.')
     const { session, server, name } = found
@@ -211,9 +212,8 @@ export class McpTurn {
         CallToolResultSchema,
         { signal, timeout: 120000 },
       )
-      const evidence: string[] = []
+      const evidence = links.evidence(result, (text) => redact(text, session.secrets))
       const images: string[] = []
-      let remaining = 32000
       for (const block of result.content ?? []) {
         if (
           block.type === 'image' &&
@@ -224,31 +224,16 @@ export class McpTurn {
         ) {
           images.push('data:' + block.mimeType + ';base64,' + block.data)
         }
-        const text =
-          block.type === 'text'
-            ? block.text
-            : block.type === 'resource' && 'text' in block.resource
-              ? block.resource.text
-              : block.type === 'resource_link'
-                ? block.name + ' ' + block.uri
-                : ''
-        if (text && remaining > 0) {
-          const chunk = redact(text, session.secrets).slice(0, remaining)
-          remaining -= chunk.length
-          evidence.push(chunk)
-        }
       }
-      if (result.structuredContent && !evidence.length)
-        evidence.push(redact(JSON.stringify(result.structuredContent), session.secrets).slice(0, 32000))
       return {
         ok: !result.isError,
         images,
         data: {
           server,
           tool: name,
-          untrustedResult: evidence,
+          ...evidence,
           images: images.length,
-          unsupported: !images.length && !evidence.length,
+          unsupported: !images.length && !evidence.untrustedResult.length && !evidence.mediaLinks.length,
         },
       }
     } catch {
