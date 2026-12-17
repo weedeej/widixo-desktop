@@ -96,7 +96,7 @@ function imported(text: string, filename: string) {
 }
 
 // Read only the heading for the picker. The complete guide is read only
-// for an explicit selection, independently of the offline docs search.
+// when needed for an edit, independently of the offline docs search.
 async function bundled(directory: string, category: 'Remotion' | 'Media') {
   const remotion = category === 'Remotion'
   const files = (await readdir(directory, { withFileTypes: true })).filter(

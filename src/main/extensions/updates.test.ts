@@ -247,3 +247,135 @@ test('a stale or incomplete mention is rejected before requesting a steer', asyn
   assert.equal(sent, 0)
   assert.deepEqual(store.messages, [])
 })
+
+test('an accepted mention remains discoverable across restarts without replaying the original message', async (t) => {
+  const { store, ext, updates, signal, guidance, update, server } = await fixture(t)
+  guidance.begin()
+  await guidance.steer(await update('Use $pacing and @sounds'))
+  await updates.close()
+  for (let i = 0; i < 15; i++) store.beginTurn('Adjust the timing.')
+  const reopened = new Store(store.root)
+  const next = new LiveExtensions(ext, () => reopened.project, signal)
+  t.after(() => next.close())
+  // A formerly selected server can be offline without blocking unrelated edits.
+  delete process.env.CUTLINE_LIVE_TEST
+  const directory = await next.directory(reopened.messages)
+  assert.deepEqual(
+    directory
+      .filter((entry) => entry.previous)
+      .map((entry) => entry.name)
+      .sort(),
+    ['$pacing', '@sounds'],
+  )
+  assert.match(JSON.stringify(directory), /find_sound/)
+  assert.doesNotMatch(
+    JSON.stringify(directory),
+    /271828|314159|fixture-token|unapproved_action|tool.cjs/,
+  )
+  await assert.rejects(next.open({ name: '@unknown' }), /enabled extension/)
+  const skill = (await ext.skills.list()).find((item) => item.name === 'pacing')!
+  await ext.skills.setEnabled(skill.id, false)
+  await assert.rejects(next.open({ name: '$pacing' }), /Enable this skill/)
+  reopened.clearChat()
+  const fresh = await next.directory(reopened.messages)
+  assert.ok(!fresh.some((entry) => entry.previous))
+  assert.ok(!fresh.some((entry) => entry.name === '$pacing'))
+  assert.ok(fresh.some((entry) => entry.name === '@sounds'))
+  await ext.servers.enable(server.id, false)
+  await assert.rejects(next.open({ name: '@sounds' }), /enable/)
+  assert.ok(!(await next.directory([])).some((entry) => entry.name === '@sounds'))
+})
+
+test('unreadable MCP settings leave skill discovery and ordinary edits usable', async (t) => {
+  const { store, updates } = await fixture(t)
+  await writeFile(join(store.root, '..', 'extensions', 'servers.json'), 'invalid')
+  const directory = await updates.directory([])
+  assert.ok(directory.some((entry) => entry.name === '$pacing'))
+  assert.ok(!directory.some((entry) => entry.name.startsWith('@')))
+  await assert.rejects(updates.open({ name: '@sounds' }), /enabled extension/)
+})
+
+test('a follow-up can load a previous guide and discover an approved tool without repeating mentions', async (t) => {
+  const { store, ext, updates, signal, guidance, update } = await fixture(t)
+  const dir = join(store.root, 'assistant')
+  await mkdir(dir, { recursive: true })
+  await writeFile(
+    join(dir, 'app-server'),
+    `
+    const send=packet=>console.log(JSON.stringify(packet))
+    const done=()=>send({method:'turn/completed',params:{turn:{status:'completed'}}})
+    const call=(id,tool,args)=>send({id,method:'item/tool/call',params:{tool,arguments:args}})
+    const fail=message=>send({method:'turn/completed',params:{turn:{status:'failed',error:{message}}}})
+    process.on('uncaughtException',e=>fail(e.message))
+    let discovery
+    require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {method,id,params,result}=JSON.parse(line)
+      const reply=result=>send({id,result})
+      if(method==='initialize') reply({})
+      if(method==='config/read') reply({config:{}})
+      if(method==='thread/start'){
+        discovery=params.dynamicTools.some(t=>t.name==='open_extension')
+        reply({thread:{id:'test'}})
+      }
+      if(method==='turn/start'){
+        reply({turn:{id:'turn'}})
+        if(params.outputSchema){
+          send({method:'item/completed',params:{item:{type:'agentMessage',text:JSON.stringify({questions:[]})}}})
+          return done()
+        }
+        if(params.input.some(item=>item.text?.includes('Current user request: Use $pacing'))) return done()
+        const input=params.input.find(item=>item.text?.startsWith('Enabled extensions'))
+        if(!input || !discovery || input.text.includes('unapproved_action')) return fail('Unexpected directory or tool list')
+        const entries=JSON.parse(input.text.slice(input.text.indexOf('[')))
+        if(!entries.some(e=>e.name==='$pacing' && e.previous) ||
+            !entries.some(e=>e.name==='@sounds' && !e.previous && e.tools.includes('find_sound')))return fail('Missing previous guide or newly discovered server')
+        call('guide', 'open_extension', {name:'$pacing'})
+      }
+      if(id==='guide'){
+        const content=result.contentItems[0].text
+        if(!result.success || !content.includes('314159') || content.includes('271828'))return fail('Unexpected guide content')
+        call('ref','read_skill_reference',{skill:'pacing',path:'notes.md'})
+      }
+      if(id==='ref'){
+        if(!result.success || !result.contentItems[0].text.includes('271828'))return fail('Missing skill reference')
+        call('server','open_extension',{name:'@sounds'})
+      }
+      if(id==='server'){
+        const tools=JSON.parse(result.contentItems[0].text).tools
+        if(!result.success || tools.length!==1 || !tools[0].description.includes('find_sound'))return fail('Unexpected MCP tools')
+        call('search','call_mentioned_tool',{handle:tools[0].handle,arguments:{query:'private-query'}})
+      }
+      if(id==='search'){
+        if(!result.success || !result.contentItems[0].text.includes('find_sound private-query [private]'))return fail('Unexpected MCP reply')
+        done()
+      }
+    })
+  `,
+  )
+  const { prompt, references } = await update('Use $pacing')
+  const first = await ext.prepare(store.project, prompt, references, signal)
+  try {
+    await assist(new Tools(store), prompt, signal, () => {}, {}, undefined, undefined, first)
+  } finally {
+    await first?.mcp.close()
+  }
+  await assist(
+    new Tools(store),
+    'Keep that style and find a sound',
+    signal,
+    () => {},
+    {},
+    undefined,
+    undefined,
+    undefined,
+    guidance,
+  )
+  const log = JSON.stringify(store.messages)
+  assert.match(log, /@sounds · find sound/)
+  assert.doesNotMatch(log, /fixture-token|private-query|314159|271828/)
+  await updates.close()
+  const next = new LiveExtensions(ext, () => store.project, signal)
+  t.after(() => next.close())
+  const directory = await next.directory(store.messages)
+  assert.ok(directory.some((entry) => entry.name === '@sounds' && entry.previous))
+})

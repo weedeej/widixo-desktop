@@ -98,7 +98,7 @@ test('automatic panels, source time and a gain ramp survive a production preview
     preview = join(dir, 'preview.mp4'),
     still = join(dir, 'still.jpg')
   await render(project, { kind: 'final', output: movie })
-  await render(project, { kind: 'preview', time: 30, output: preview })
+  await render(project, { kind: 'preview', time: 30, output: preview, progressive: true })
   await render(project, { kind: 'frame', time: 30.375, output: still })
   // The base clip has just turned green. The delayed overlay is still red,
   // and the blue circle has completed its entrance in all three renders.

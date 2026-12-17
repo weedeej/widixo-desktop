@@ -22,6 +22,13 @@ export interface TurnExtensions {
   mcp: McpTurn
 }
 
+// Remember only extension references. Old labels, model text and file
+// references must never authorize a connection to another server.
+export function extensionReferences(refs: Reference[] = []) {
+  const selected = refs.filter((r) => r.kind === 'server' || r.kind === 'skill')
+  return selected.length ? selected : undefined
+}
+
 export class Extensions {
   readonly skills: SkillLibrary
   readonly servers: ServerLibrary
@@ -42,8 +49,8 @@ export class Extensions {
     signal: AbortSignal,
     attached?: ReadonlySet<string>,
   ): Promise<TurnExtensions | undefined> {
-    // Only the new composer supplies these IDs. Never infer a grant from a
-    // template prompt, a previous turn, a filename or an old companion client.
+    // Only the composer supplies explicit mentions. Discovery is separate
+    // and always resolves against the current enabled catalog.
     if (raw === undefined) return
     const picked = selection.safeParse(raw)
     if (!picked.success) throw new Error('Review the mentions in this message and try again.')
@@ -53,15 +60,23 @@ export class Extensions {
     const references = parseReferences(prompt, referenceOptions(project, catalog), picked.data)
     if (references.some((r) => !picked.data.some((p) => p.id === r.id && p.kind === r.kind)))
       throw new Error('The mention list changed. Check your choices before sending.')
+    const autoYoutube =
+      youtube &&
+      !references.some((r) => r.kind === 'skill' && r.id === 'builtin:youtube') &&
+      catalog.skills.some((s) => s.id === 'builtin:youtube' && s.enabled)
+    return this.load(references, signal, attached, autoYoutube)
+  }
+
+  async load(
+    references: Reference[],
+    signal: AbortSignal,
+    attached?: ReadonlySet<string>,
+    autoYoutube = false,
+  ): Promise<TurnExtensions> {
     const mcp = new McpTurn()
     const guides = []
     try {
-      if (
-        youtube &&
-        !references.some((r) => r.kind === 'skill' && r.id === 'builtin:youtube') &&
-        catalog.skills.some((s) => s.id === 'builtin:youtube' && s.enabled)
-      )
-        guides.push(await this.skills.read('builtin:youtube'))
+      if (autoYoutube) guides.push(await this.skills.read('builtin:youtube'))
       for (const ref of references) {
         signal.throwIfAborted()
         if (ref.kind === 'skill') guides.push(await this.skills.read(ref.id))

@@ -116,7 +116,7 @@ export class Tools {
     kind: 'preview' | 'frame' | 'final',
     signal: AbortSignal,
     onProgress: (fraction: number) => void,
-    options: { time?: number; duration?: number; output?: string } = {},
+    options: { time?: number; duration?: number; output?: string; progressive?: boolean } = {},
   ) {
     const dir = kind === 'final' ? this.store.exports : this.store.cache
     const output =

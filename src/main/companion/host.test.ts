@@ -2,16 +2,18 @@ import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, X509Certificate } from 'node:crypto'
 import { request } from 'node:https'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { TLSSocket } from 'node:tls'
 import type { BrowserWindow } from 'electron'
+import { z } from 'zod'
 import { timelineFor } from '@widixo/core/shared/bridge'
 import { edit } from '@widixo/core/shared/edit'
 import { ProductionSession } from '@widixo/core/shared/production-session'
 import { Store } from '../store'
 import { Controller } from '../controller'
+import { previewKey } from '../production'
 import { run } from '../process'
 import { CompanionHost } from './host'
 import { Trust } from './trust'
@@ -331,10 +333,10 @@ test('desktop and phone preview the selected cut while agent edits stay undoable
     assert.deepEqual(timelineFor(state, 'timeline'), before)
     assert.deepEqual(timelineFor(state, 'agent'), store.project.timeline)
     assert.equal(new Store(store.root).snapshot.agent, undefined)
-    const original = await controller.command('preview', { tab: 'timeline', time: 0 })
+    const original = await controller.command('preview', { tab: 'timeline', time: 0, progressive: true })
     assert.ok(original && typeof original === 'object' && 'length' in original)
     assert.equal(original.length, 1)
-    const current = (await command('preview', { tab: 'agent', time: 0 })).value()
+    const current = (await command('preview', { tab: 'agent', time: 0, progressive: true })).value()
     assert.equal(current.length, 2)
     assert.match(current.file, /^[a-f0-9]{64}$/)
     assert.equal((await command('preview', { tab: 'unknown', time: 0 })).status, 400)
@@ -374,17 +376,73 @@ test('an agent can switch to a storyboard without applying it, even if the turn 
   assert.equal(timelineFor(store, 'agent'), undefined)
 })
 
+test('older chat pages stay project-scoped and keep private host data off the phone', async (t) => {
+  const { pair, store, projectId, command } = await desktop(t)
+  await pair()
+  const file = join(store.exports, 'review.otio')
+  await writeFile(file, '{}')
+  store.log({
+    role: 'tool',
+    text: 'export otio',
+    file,
+    extensions: [{ kind: 'server', label: 'example', id: 'host-only' }],
+  })
+  const page = (await command('older_messages', { projectId, before: 1 })).value()
+  assert.equal(page.messageOffset, 0)
+  assert.match(page.messages[0].file, /^[a-f0-9]{64}$/)
+  assert.equal(page.messages[0].extensions, undefined)
+  assert.equal((await command('older_messages', { projectId: 'other', before: 1 })).status, 400)
+  store.clearChat()
+  assert.equal((await command('older_messages', { projectId, before: 1 })).status, 400)
+})
+
+const monitorFile = z.object({ start: z.number(), length: z.number(), file: z.string() })
+
 test('a delayed stop from an earlier preview cannot cancel the current phone seek', async (t) => {
   const { controller } = await desktop(t)
+  await controller.command('set_renderer', { width: 640, height: 360, fps: 24, renderer: 'quick' })
   await controller.command('add_title', { text: 'Check', duration: 30.4 })
-  const current = controller.command('preview', { time: 30, requestId: 'second' }, true)
+  const current = controller.command(
+    'preview',
+    { time: 30, requestId: 'second', progressive: true },
+    true,
+  )
   await controller.command('stop_preview', { requestId: 'first' }, true)
-  const preview = await current
-  assert.ok(preview && typeof preview === 'object' && 'start' in preview)
-  assert.equal(preview.start, 30)
-  const cancelled = controller.command('preview', { time: 0, requestId: 'last' }, true)
+  const preview = monitorFile.parse(await current)
+  assert.ok(preview.start < 30 && preview.start + preview.length >= 30.4)
+  const cancelled = controller.command(
+    'preview',
+    { time: 0, requestId: 'last', progressive: true },
+    true,
+  )
   await controller.command('stop_preview', { requestId: 'last' }, true)
   assert.equal(await cancelled, null)
+})
+
+test('monitor playback crosses 30 seconds, bypasses legacy slices and reuses complete movies', async (t) => {
+  const { controller, store, command, pair } = await desktop(t)
+  await controller.command('set_renderer', { width: 640, height: 360, fps: 24, renderer: 'quick' })
+  await controller.command('add_title', { text: 'Preview', duration: 37.5 })
+  await pair()
+  const digest = await previewKey(store.project)
+  const old = join(store.cache, 'monitor-' + digest + '-0.mp4')
+  await writeFile(old, 'legacy slice')
+  const progressive = (time: number) => controller.command('preview', { time, progressive: true })
+  const first = monitorFile.parse(await progressive(0))
+  assert.notEqual(first.file, old)
+  assert.equal(first.start, 0)
+  assert.ok(first.length > 0 && first.length < 37.5)
+  const next = (await command('preview', { time: first.length, progressive: true })).value()
+  assert.equal(next.start, first.length)
+  assert.match(next.file, /^[a-f0-9]{64}$/)
+  assert.deepEqual(await progressive(29.99), await progressive(30.01))
+  const full = monitorFile.parse(await controller.command('preview', { time: 0 }))
+  assert.notEqual(full.file, old)
+  assert.equal(full.length, 37.5)
+  assert.deepEqual(await progressive(32), full)
+  const reviewed = join(store.cache, 'review-' + digest + '.mp4')
+  await writeFile(reviewed, await readFile(full.file))
+  assert.deepEqual(await progressive(32), { file: reviewed, start: 0, length: 37.5 })
 })
 
 test('library playback previews are seekable, cached, project-scoped and independent of edits', async (t) => {

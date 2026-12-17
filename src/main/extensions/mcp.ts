@@ -161,7 +161,7 @@ type Definition = {
   inputSchema: Tool['inputSchema']
 }
 
-// No client is created until its server has been explicitly mentioned.
+// No client is created until its server is selected for the current edit.
 // A turn can never acquire a tool added after the user's last review.
 export class McpTurn {
   readonly definitions: Definition[] = []

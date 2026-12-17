@@ -20,13 +20,24 @@ test('a long edit retains the opening brief and feedback across restarts until c
   for (let i = 0; i < 12; i++) store.log({ role: 'assistant', text: 'Reviewing ' + i })
 
   const reopened = new Store(root)
-  assert.equal(reopened.snapshot.messages.length, 400)
+  const entries = [...reopened.snapshot.messages]
+  let before = reopened.snapshot.messageOffset
+  assert.ok(before)
+  while (before) {
+    const page = reopened.olderMessages(project, before)
+    assert.ok(page.messageOffset < before)
+    entries.unshift(...page.messages)
+    before = page.messageOffset
+  }
+  assert.equal(entries.length, 425)
+  assert.equal(entries[3].detail, '0')
   assert.ok(reopened.messages.some((m) => m.requestId === 'from-phone'))
   reopened.create('Other')
+  assert.throws(() => reopened.olderMessages(project, 1), /project/i)
   assert.deepEqual(reopened.beginTurn('A different film.'), [])
   reopened.switch(project)
   const history = reopened.beginTurn('Polish the opening.', undefined, 'revision')
-  assert.equal(history.length, 10)
+  assert.equal(history.length, 15)
   assert.deepEqual(
     history.filter((m) => m.role === 'user'),
     [

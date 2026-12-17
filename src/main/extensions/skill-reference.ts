@@ -15,12 +15,12 @@ export const skillReferenceTool = {
   inputSchema: z.toJSONSchema(query, { io: 'input' }),
 }
 
-// Scope reads to immutable snapshots of explicitly selected instructions.
+// Scope reads to immutable snapshots of loaded instructions.
 // A model-supplied path never reaches the filesystem.
 export function skillReference(guides: SkillGuide[], args: unknown) {
   const { skill, path, offset = 0 } = query.parse(args)
   const files = guides.find((guide) => guide.name === skill)?.references
-  if (!files) throw new Error('Select a skill with references in this message.')
+  if (!files) throw new Error('Select a skill with references using open_extension first.')
   const activity = '$' + skill
   if (!path) {
     const names = Object.keys(files)

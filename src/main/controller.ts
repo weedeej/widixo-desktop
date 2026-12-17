@@ -28,6 +28,7 @@ import { probeMedia } from './perception'
 import { Tools } from './tools'
 import { canRead } from './media'
 import { sourcePreview } from './source-preview'
+import { previewRange } from './render/preview'
 import type { Store } from './store'
 import { run } from './process'
 import { checkOriginal, workshopStatus, workspaceRoot } from './workshop/engine'
@@ -193,9 +194,13 @@ export class Controller {
     }
   }
 
-  // Preview chunks keep seeking responsive on long sequences. Reuse unchanged
-  // chunks across launches and undo, including the source modification times.
-  private async preview(time: number, phone: boolean, requestId?: string, tab?: TimelineTab) {
+  private async preview(
+    time: number,
+    phone: boolean,
+    requestId?: string,
+    tab?: TimelineTab,
+    progressive = false,
+  ) {
     this.monitors.get(phone)?.task.abort()
     const monitor = new AbortController()
     this.monitors.set(phone, { task: monitor, requestId })
@@ -208,13 +213,18 @@ export class Controller {
     const project = { ...this.store.project, timeline }
     const duration = durationOf(project.timeline)
     if (!duration) return null
-    const start = Math.floor(Math.min(Math.max(time, 0), Math.max(0, duration - 0.001)) / 30) * 30
-    const length = Math.min(30, duration - start)
     const digest = await previewKey(project)
     const reviewed = join(cache, 'review-' + digest + '.mp4')
-    const file = join(cache, 'monitor-' + digest + '-' + start + '.mp4')
     if (signal.aborted) return null
     if (existsSync(reviewed)) return { file: reviewed, start: 0, length: duration }
+    // Older monitors cannot advance at host-selected boundaries, so give
+    // them a single playable file. Never mistake a legacy cached slice for it.
+    const whole = join(cache, 'monitor-' + digest + '-full.mp4')
+    if (existsSync(whole)) return { file: whole, start: 0, length: duration }
+    const { start, length } = progressive
+      ? previewRange(duration, timeline.fps, time)
+      : { start: 0, length: duration }
+    const file = length === duration ? whole : join(cache, `monitor-${digest}-${start}-${length}.mp4`)
     if (!existsSync(file)) {
       // A simultaneous desktop and phone preview shares one encode. Seeking
       // cancels only that screen's subscription while the other is watching.
@@ -226,6 +236,7 @@ export class Controller {
             time: start,
             duration: length,
             output: file,
+            progressive,
           })
           .finally(() => {
             if (this.previews.get(file) === render) this.previews.delete(file)
@@ -453,6 +464,8 @@ export class Controller {
         return this.extensions.catalog(phone)
       case 'state':
         return store.snapshot
+      case 'older_messages':
+        return store.olderMessages(a.projectId, a.before)
       case 'workshop_status':
         return workshopStatus(store, AbortSignal.timeout(20000))
       case 'prepare_workshop':
@@ -483,9 +496,10 @@ export class Controller {
           phone,
           z.string().max(80).optional().parse(a.requestId),
           z.enum(['timeline', 'agent']).optional().parse(a.tab),
+          z.boolean().optional().parse(a.progressive),
         )
       case 'stop_preview': {
-        // The phone can deliver a previous section's cancellation after the next request.
+        // The phone can deliver a stale cancellation after the next request.
         const monitor = this.monitors.get(phone)
         if (monitor && monitor.requestId === a.requestId) monitor.task.abort()
         return

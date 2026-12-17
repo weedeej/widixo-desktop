@@ -52,6 +52,11 @@ export class Session {
     }
     return key
   }
+  chat(messages: Workspace['messages']) {
+    return messages.map((m) =>
+      m.file ? { ...m, file: this.allowed(m.file) ? this.key(m.file) : undefined } : m,
+    )
+  }
   workspace(snapshot: Workspace) {
     const { project, messages, settings } = snapshot
     if (this.project !== project.id) {
@@ -80,9 +85,7 @@ export class Session {
           poster: m.poster ? this.key(m.poster) : undefined,
         })),
       },
-      messages: messages.map((m) =>
-        m.file ? { ...m, file: this.allowed(m.file) ? this.key(m.file) : undefined } : m,
-      ),
+      messages: this.chat(messages),
     }
   }
   publish(event: Event) {

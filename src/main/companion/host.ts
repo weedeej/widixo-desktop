@@ -434,6 +434,11 @@ export class CompanionHost {
       if (this.controller.restarting)
         return send(res, 'Widixo is restarting. Reconnect in a moment.', 503)
       if (tool === 'state') return send(res, session.workspace(this.controller.store.snapshot))
+      if (tool === 'older_messages') {
+        this.checkProject(projectId)
+        const page = this.controller.store.olderMessages(args.projectId, args.before)
+        return send(res, { ...page, messages: session.chat(page.messages) })
+      }
       if (!commands.has(tool)) return send(res, 'That action is only available on the host.', 403)
       if (!['provider', 'engines', 'stop_preview'].includes(tool)) this.checkProject(projectId)
       const result = await this.controller.command(tool, args, true)

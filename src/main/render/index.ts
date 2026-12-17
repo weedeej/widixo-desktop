@@ -9,6 +9,7 @@ import { composite } from './production'
 
 export interface RenderOptions extends RenderRange {
   output: string
+  progressive?: boolean
   signal?: AbortSignal
   onProgress?: (fraction: number) => void
 }
@@ -158,7 +159,20 @@ async function encode(plan: Plan, project: Project, cwd: string, options: Render
   }
   let result = join(cwd, file)
   if (production) {
-    const { picture, audioSource } = await composite(project, plan, cwd, result, options)
+    // For plain monitor footage the base already contains the complete
+    // picture. Skip the browser round trip and keep the same production audio.
+    const plain =
+      options.progressive &&
+      kind === 'preview' &&
+      !project.timeline.clips.some(
+        (clip) =>
+          clip.start < plan.start + plan.duration &&
+          clip.start + clip.duration > plan.start &&
+          (clip.track === 'title' || clip.scene || clip.transition),
+      )
+    const { picture, audioSource } = plain
+      ? { picture: result, audioSource: result }
+      : await composite(project, plan, cwd, result, options)
     if (kind === 'frame') result = picture
     else {
       // Preserve exact FFmpeg audio timing and encode AAC only once.
@@ -169,12 +183,11 @@ async function encode(plan: Plan, project: Project, cwd: string, options: Render
           ...flags,
           '-i',
           picture,
-          '-i',
-          audioSource,
+          ...(plain ? [] : ['-i', audioSource]),
           '-map',
           '0:v:0',
           '-map',
-          '1:a:0',
+          plain ? '0:a:0' : '1:a:0',
           '-c:v',
           'copy',
           ...mp4(kind),

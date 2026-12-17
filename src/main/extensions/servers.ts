@@ -176,6 +176,17 @@ export class ServerLibrary {
   async list() {
     return (await this.load()).map(summary)
   }
+  // Local metadata only. Never connect to a server or decrypt its credentials
+  // to decide whether it is relevant for an edit.
+  async approved() {
+    return (await this.load()).flatMap((entry) => {
+      if (!entry.enabled) return []
+      const tools = entry.tools
+        .filter((tool) => entry.allowed.includes(tool.name))
+        .map((tool) => tool.name)
+      return tools.length ? [{ ...summary(entry), tools }] : []
+    })
+  }
   async details() {
     return (await this.load()).map(details)
   }
