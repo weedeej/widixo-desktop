@@ -7,6 +7,9 @@ import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { TLSSocket } from 'node:tls'
 import type { BrowserWindow } from 'electron'
+import { timelineFor } from '@widixo/core/shared/bridge'
+import { edit } from '@widixo/core/shared/edit'
+import { ProductionSession } from '@widixo/core/shared/production-session'
 import { Store } from '../store'
 import { Controller } from '../controller'
 import { run } from '../process'
@@ -306,6 +309,69 @@ test('paired phones can select standard speed, with unrelated settings protected
   assert.equal((await command('inference', { field: 'serviceTier', value: '' })).status, 200)
   assert.equal(store.settings.serviceTier, '')
   assert.equal(store.settings.linked, true)
+})
+
+test('desktop and phone preview the selected cut while agent edits stay undoable', async (t) => {
+  const { controller, store, pair, command } = await desktop(t)
+  await controller.command('set_renderer', { width: 640, height: 360, fps: 24, renderer: 'quick' })
+  await controller.command('add_title', { text: 'Before', duration: 1 })
+  const before = store.project.timeline
+  store.log({ role: 'tool', text: 'Earlier turn' })
+  await store.withAgent('project', async () => {
+    store.beginTurn('Continue the edit')
+    store.log({ role: 'tool', text: 'Review timeline' })
+    store.log({ role: 'user', text: 'Include a title' })
+    store.commit(
+      edit(store.project, { tool: 'add_title', args: { text: 'After', start: 1, duration: 1 } }),
+    )
+    // A companion joining midway must receive both cuts, without local paths.
+    await pair()
+    const state = (await command('state')).value()
+    assert.equal(state.agent.activityStart, 1)
+    assert.deepEqual(timelineFor(state, 'timeline'), before)
+    assert.deepEqual(timelineFor(state, 'agent'), store.project.timeline)
+    assert.equal(new Store(store.root).snapshot.agent, undefined)
+    const original = await controller.command('preview', { tab: 'timeline', time: 0 })
+    assert.ok(original && typeof original === 'object' && 'length' in original)
+    assert.equal(original.length, 1)
+    const current = (await command('preview', { tab: 'agent', time: 0 })).value()
+    assert.equal(current.length, 2)
+    assert.match(current.file, /^[a-f0-9]{64}$/)
+    assert.equal((await command('preview', { tab: 'unknown', time: 0 })).status, 400)
+  })
+  assert.equal(store.snapshot.agent, undefined)
+  assert.equal(timelineFor(store, 'agent'), undefined)
+  assert.equal(timelineFor(store, 'timeline')?.clips.length, 2)
+  store.history('undo')
+  assert.deepEqual(store.project.timeline, before)
+})
+
+test('an agent can switch to a storyboard without applying it, even if the turn stops', async (t) => {
+  const { store } = await desktop(t)
+  const before = store.project.timeline
+  const draft = edit(store.project, { tool: 'add_title', args: { text: 'Rough cut' } })
+  await assert.rejects(
+    store.withAgent('empty', async () => {
+      assert.equal(timelineFor(store, 'agent')?.clips.length, 0)
+      store.stage({ revision: crypto.randomUUID(), timeline: draft })
+      new ProductionSession(store).resume()
+      assert.equal(timelineFor(store.snapshot, 'agent'), draft)
+      assert.equal(timelineFor(store.snapshot, 'timeline'), before)
+      throw new Error('Stopped')
+    }),
+    /Stopped/,
+  )
+  assert.equal(store.agent, undefined)
+  assert.equal(timelineFor(store.snapshot, 'agent'), draft)
+  assert.equal(store.project.timeline, before)
+  assert.equal(store.snapshot.canUndo, false)
+  await store.withAgent('project', async () => {
+    assert.equal(timelineFor(store, 'agent'), before)
+    assert.equal(timelineFor(store, 'timeline'), before)
+  })
+  assert.equal(timelineFor(store, 'agent'), draft)
+  store.stage()
+  assert.equal(timelineFor(store, 'agent'), undefined)
 })
 
 test('a delayed stop from an earlier preview cannot cancel the current phone seek', async (t) => {

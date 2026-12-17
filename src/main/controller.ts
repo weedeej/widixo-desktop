@@ -5,7 +5,14 @@ import { randomUUID } from 'node:crypto'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { Extensions } from './extensions'
 import { z } from 'zod'
-import { changeModel, mediaExtensions, type Event, type Provider } from '@widixo/core/shared/bridge'
+import {
+  changeModel,
+  mediaExtensions,
+  timelineFor,
+  type Event,
+  type Provider,
+  type TimelineTab,
+} from '@widixo/core/shared/bridge'
 import { durationOf, type Media } from '@widixo/core/shared/model'
 import { directionSchema } from '@widixo/core/shared/direction'
 import { selectionSchema } from '@widixo/core/shared/production'
@@ -188,12 +195,17 @@ export class Controller {
 
   // Preview chunks keep seeking responsive on long sequences. Reuse unchanged
   // chunks across launches and undo, including the source modification times.
-  private async preview(time: number, phone: boolean, requestId?: string) {
+  private async preview(time: number, phone: boolean, requestId?: string, tab?: TimelineTab) {
     this.monitors.get(phone)?.task.abort()
     const monitor = new AbortController()
     this.monitors.set(phone, { task: monitor, requestId })
     const { signal } = monitor
-    const { project, cache } = this.store
+    const { cache } = this.store
+    // Older clients show the live project and omit the tab. Never accept a
+    // timeline, media path or draft payload from the requesting device.
+    const timeline = tab ? timelineFor(this.store, tab) : this.store.project.timeline
+    if (!timeline) return null
+    const project = { ...this.store.project, timeline }
     const duration = durationOf(project.timeline)
     if (!duration) return null
     const start = Math.floor(Math.min(Math.max(time, 0), Math.max(0, duration - 0.001)) / 30) * 30
@@ -470,6 +482,7 @@ export class Controller {
           z.number().parse(a.time),
           phone,
           z.string().max(80).optional().parse(a.requestId),
+          z.enum(['timeline', 'agent']).optional().parse(a.tab),
         )
       case 'stop_preview': {
         // The phone can deliver a previous section's cancellation after the next request.
@@ -629,40 +642,46 @@ export class Controller {
           store.requireStory(z.uuid().parse(a.revision))
           turn.production.resume()
         }
-        try {
-          await this.job('Connecting to Codex', async (signal) => {
-            const extra = await this.extensions.prepare(
-              turn.production.project,
+        const edit = async (signal: AbortSignal) => {
+          const extra = await this.extensions.prepare(
+            turn.production.project,
+            prompt,
+            a.selection || a.revision ? undefined : a.references,
+            signal,
+          )
+          try {
+            const updates = new LiveExtensions(this.extensions, () => turn.production.project, signal)
+            const guidance = (this.guidance = new Guidance(store, updates))
+            guidance.begin()
+            await assist(
+              turn,
               prompt,
-              a.selection || a.revision ? undefined : a.references,
               signal,
+              this.emit,
+              options,
+              {
+                time: a.time,
+                clipId: a.clipId,
+                mediaIds,
+              },
+              requestId,
+              extra,
+              guidance,
             )
-            try {
-              const updates = new LiveExtensions(this.extensions, () => turn.production.project, signal)
-              const guidance = (this.guidance = new Guidance(store, updates))
-              guidance.begin()
-              await assist(
-                turn,
-                prompt,
-                signal,
-                this.emit,
-                options,
-                {
-                  time: a.time,
-                  clipId: a.clipId,
-                  mediaIds,
-                },
-                requestId,
-                extra,
-                guidance,
-              )
-            } finally {
-              const current = this.guidance
-              this.guidance = undefined
-              await current?.updates?.close()
-              await extra?.mcp.close()
-            }
-          })
+          } finally {
+            const current = this.guidance
+            this.guidance = undefined
+            await current?.updates?.close()
+            await extra?.mcp.close()
+          }
+        }
+        try {
+          const target = turn.production.active
+            ? 'story'
+            : turn.production.selection
+              ? 'empty'
+              : 'project'
+          await this.job('Connecting to Codex', (signal) => store.withAgent(target, () => edit(signal)))
         } catch (e) {
           store.log({ role: 'error', text: message(e) })
         } finally {
