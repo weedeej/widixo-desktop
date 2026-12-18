@@ -20,15 +20,9 @@ test('a long edit retains the opening brief and feedback across restarts until c
   for (let i = 0; i < 12; i++) store.log({ role: 'assistant', text: 'Reviewing ' + i })
 
   const reopened = new Store(root)
-  const entries = [...reopened.snapshot.messages]
-  let before = reopened.snapshot.messageOffset
-  assert.ok(before)
-  while (before) {
-    const page = reopened.olderMessages(project, before)
-    assert.ok(page.messageOffset < before)
-    entries.unshift(...page.messages)
-    before = page.messageOffset
-  }
+  const { messages: entries, messageOffset } = reopened.snapshot
+  // All fifteen messages still fit on the first page, regardless of the 410 tools.
+  assert.equal(messageOffset, 0)
   assert.equal(entries.length, 425)
   assert.equal(entries[3].detail, '0')
   assert.ok(reopened.messages.some((m) => m.requestId === 'from-phone'))

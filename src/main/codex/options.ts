@@ -1,4 +1,6 @@
 import { optionsFor, type Choice, type Inference, type Provider } from '@widixo/core/shared/bridge'
+import { createHash } from 'node:crypto'
+import { CapabilityCache, unsupportedFeature } from '@widixo/core/shared/capabilities'
 
 interface Model {
   model: string
@@ -13,6 +15,8 @@ interface Model {
 }
 interface Config {
   model?: string
+  model_provider?: string
+  model_providers?: Record<string, { base_url?: string }>
   model_reasoning_effort?: string
   service_tier?: string
 }
@@ -23,9 +27,14 @@ const has = (choices: Choice[] | undefined, id?: string) => choices?.some((c) =>
 
 // Only pass the picker metadata to the renderer and paired phone. The CLI's
 // configuration can contain unrelated local paths and provider settings.
-export function modelCatalog(models: Model[], config?: Config) {
+export function modelCatalog(
+  models: Model[],
+  config?: Config,
+  videoPlugin?: boolean,
+  cache = new CapabilityCache(),
+) {
   const options = models
-    .filter((m) => !m.hidden && m.inputModalities?.includes('image'))
+    .filter((m) => !m.hidden && m.inputModalities?.some((v) => v === 'image' || v === 'text'))
     .map((m) => {
       const efforts = (m.supportedReasoningEfforts ?? []).map(
         ({ reasoningEffort: id, description }) => ({ id, name: title(id), description }),
@@ -52,9 +61,50 @@ export function modelCatalog(models: Model[], config?: Config) {
     })
   return {
     models: options.map((m) => m.model),
+    capabilities: Object.fromEntries(
+      models.map((metadata) => [
+        metadata.model,
+        cache.get({ model: metadata.model, codex: true, metadata, videoPlugin }),
+      ]),
+    ),
     // If config/read failed, a default in the catalog may be overridden locally.
     defaultModel: config && (config.model || models.find((m) => m.isDefault)?.model),
     options,
+  }
+}
+
+// Keep observations in the host process, scoped to a single account and
+// provider. A model alias on a different endpoint may have different inputs.
+export class CodexCatalog {
+  private cache = new CapabilityCache()
+  private scope?: string
+  private plugin?: boolean
+
+  update(account: unknown, models: Model[], config?: Config, videoPlugin?: boolean) {
+    const id = config?.model_provider
+    const url = id && config?.model_providers?.[id]?.base_url
+    const scope = createHash('sha256')
+      .update(JSON.stringify([account, id, url]))
+      .digest('hex')
+    if (scope !== this.scope) this.cache = new CapabilityCache()
+    this.scope = scope
+    this.plugin = videoPlugin
+    return modelCatalog(models, config, videoPlugin, this.cache)
+  }
+
+  // A failed turn may already have made edits. Learn for the next turn and
+  // never rerun a model turn or replay an editing tool to test an input type.
+  observe(model: string, error: { codexErrorInfo?: unknown; message?: string }) {
+    const info = error.codexErrorInfo
+    const status =
+      info === 'badRequest'
+        ? 400
+        : info && typeof info === 'object'
+          ? Object.values(info).find((item) => typeof item?.httpStatusCode === 'number')?.httpStatusCode
+          : undefined
+    const feature = unsupportedFeature(status, error)
+    if (feature === 'vision' || feature === 'audioInput')
+      this.cache.learn({ model, codex: true, videoPlugin: this.plugin }, { [feature]: 'unsupported' })
   }
 }
 

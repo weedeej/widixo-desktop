@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Provider } from '@widixo/core/shared/bridge'
-import { modelCatalog } from './options'
+import { CodexCatalog } from './options'
 import { version } from '../../../package.json'
 
 // Support a native installation and both layouts of the Windows npm distribution.
@@ -64,6 +64,10 @@ type Packet = {
   error?: { message: string }
   result?: any
 }
+const videoConnector = 'connector_openai_video_tool'
+const metadataTool = 'video_understanding.get_metadata'
+const videoTool = 'video_understanding.video_view'
+
 export class CodexClient {
   private nextId = 1
   private pending = new Map<number, Pending>()
@@ -78,11 +82,12 @@ export class CodexClient {
   constructor(
     readonly cwd: string,
     research = false,
+    private readonly mode: 'editor' | 'media' = 'editor',
   ) {
     const flags = [
       'shell_tool',
       'view_image',
-      'apps',
+      ...(mode === 'editor' ? ['apps'] : []),
       'hooks',
       'image_generation',
       'code_mode',
@@ -147,6 +152,9 @@ export class CodexClient {
   }
   request(method: string, params: unknown = {}, timeout = 30000): Promise<any> {
     if (this.failure) return Promise.reject(this.failure)
+    // The isolated discovery/media connection must never expose apps to a model.
+    if (this.mode === 'media' && method.startsWith('turn/'))
+      return Promise.reject(new Error('Media discovery cannot start an assistant turn.'))
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -173,25 +181,59 @@ export class CodexClient {
     })
     this.send({ method: 'initialized' })
   }
-  async info(): Promise<Provider> {
+  async info(catalog = new CodexCatalog()): Promise<Provider> {
     const { account } = await this.request('account/read', { refreshToken: false })
     if (!account) return { connected: false, label: 'Sign in to Codex', models: [] }
-    const [models, limits, settings] = await Promise.all([
+    const [models, limits, settings, videoPlugin] = await Promise.all([
       this.request('model/list', { limit: 100 }, 8000).catch(() => null),
       this.request('account/rateLimits/read', {}, 8000).catch(() => null),
       this.request('config/read', {}, 8000).catch(() => null),
+      this.videoAvailable(),
     ])
     const windows = [limits?.rateLimits?.primary, limits?.rateLimits?.secondary].filter(Boolean)
     return {
       connected: true,
       label: account.planType ? 'ChatGPT ' + account.planType : 'Codex CLI',
-      ...modelCatalog(models?.data ?? [], settings?.config),
+      ...catalog.update(account, models?.data ?? [], settings?.config, videoPlugin),
       limits: windows.map((w) => ({
         percent: w.usedPercent,
         minutes: w.windowDurationMins,
         resetsAt: w.resetsAt,
       })),
     }
+  }
+  async videoAvailable(threadId?: string): Promise<boolean | undefined> {
+    if (this.mode !== 'media') return
+    try {
+      const result = await this.request('app/installed', { threadId, forceRefresh: false }, 8000)
+      const app = result.apps.find((item: { id: string }) => item.id === videoConnector)
+      if (!app?.enabled || !app.callable) return false
+      const inventory = await this.request(
+        'mcpServerStatus/list',
+        {
+          threadId,
+          serverName: 'codex_apps',
+          connectorId: videoConnector,
+          detail: 'toolsAndAuthOnly',
+        },
+        8000,
+      )
+      const server = inventory.data.find((item: { name: string }) => item.name === 'codex_apps')
+      if (!server || server.toolsError) return
+      return [metadataTool, videoTool].every((key) => Object.hasOwn(server.tools, key))
+    } catch {
+      // Older app servers and unavailable catalogs leave capability unknown.
+      return
+    }
+  }
+  async videoCall(threadId: string, action: 'metadata' | 'view', args: Record<string, unknown>) {
+    if (this.mode !== 'media') throw new Error('Video access is unavailable.')
+    return this.request('mcpServer/tool/call', {
+      threadId,
+      server: 'codex_apps',
+      tool: action === 'metadata' ? metadataTool : videoTool,
+      arguments: args,
+    })
   }
   async signIn(open: (url: string) => Promise<void>) {
     const { authUrl } = await this.request('account/login/start', { type: 'chatgpt' })

@@ -23,7 +23,7 @@ import { assist } from './codex/agent'
 import { CodexClient } from './codex/client'
 import { Guidance } from './codex/guidance'
 import { LiveExtensions } from './extensions/updates'
-import { turnOptions } from './codex/options'
+import { CodexCatalog, turnOptions } from './codex/options'
 import { probeMedia } from './perception'
 import { Tools } from './tools'
 import { canRead } from './media'
@@ -69,6 +69,7 @@ export class Controller {
   >()
   private clients = new Set<CodexClient>()
   private catalog: Provider = { connected: false, label: '', models: [] }
+  private capabilities = new CodexCatalog()
   constructor(
     readonly store: Store,
     readonly window: BrowserWindow,
@@ -104,12 +105,12 @@ export class Controller {
   private async provider(login = false) {
     let value: Provider = { connected: false, label: 'Disconnected', models: [] }
     if (this.store.settings.linked) {
-      const client = new CodexClient(this.store.root)
+      const client = new CodexClient(this.store.root, false, 'media')
       this.clients.add(client)
       try {
         await client.connect()
         if (login) await client.signIn((url) => shell.openExternal(url))
-        value = await client.info()
+        value = await client.info(this.capabilities)
       } catch (e) {
         value.label = message(e)
       } finally {
@@ -528,11 +529,25 @@ export class Controller {
     }
     if (this.task) throw new Error('Wait for the current task or stop it first.')
     switch (tool) {
+      case 'media_sharing': {
+        if (phone) throw new Error('Media sharing can only be changed on this computer.')
+        store.configure(
+          z
+            .strictObject({
+              shareVideo: z.boolean().optional(),
+              shareAudio: z.boolean().optional(),
+            })
+            .parse(a),
+        )
+        return
+      }
       case 'link':
         store.configure({ linked: z.boolean().parse(a.linked) })
+        this.capabilities = new CodexCatalog()
         return this.provider()
       case 'login':
         store.configure({ linked: true })
+        this.capabilities = new CodexCatalog()
         return this.provider(true)
       case 'model':
         store.configure(changeModel(this.catalog, store.settings, z.string().max(150).parse(a.model)))
@@ -629,7 +644,7 @@ export class Controller {
         const prompt =
           'Suggest a creative template from my current cut. Inspect the approved sequence, scene reasons, framing, musical timing and observed edits. Call set_direction exactly once with all nine fields, using conditional rules and fallbacks suitable for unrelated footage. Omit all names, places, source details, quoted text, dialogue, lyrics and timecodes. Leave choices open when the evidence is weak. This is a read-only suggestion for my review. Do not claim it was saved.'
         await this.job('Reading editorial decisions', (signal) =>
-          assist(turn, prompt, signal, this.emit, options),
+          assist(turn, prompt, signal, this.emit, { ...options, provider: this.catalog }),
         )
         if (!turn.suggestion)
           throw new Error(
@@ -672,7 +687,7 @@ export class Controller {
               prompt,
               signal,
               this.emit,
-              options,
+              { ...options, provider: this.catalog, capabilities: this.capabilities },
               {
                 time: a.time,
                 clipId: a.clipId,

@@ -51,7 +51,9 @@ test('CLI defaults stay inherited until an explicit reasoning level or speed is 
     ),
   }
   const prefs = { model: '', linked: true, tourDone: true }
-  assert.deepEqual(provider.models, ['vision'])
+  assert.deepEqual(provider.models, ['text', 'vision'])
+  assert.equal(provider.capabilities.text.vision, 'unsupported')
+  assert.equal(provider.capabilities.vision.vision, 'supported')
   const choices = optionsFor(provider, '')
   assert.equal(choices?.defaultEffort, 'high')
   assert.equal(choices?.defaultTier, 'priority')
