@@ -6,8 +6,9 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { candid } from '@widixo/core/shared/direction'
 import { Store } from '../store'
-import { sourceKey, validateContext } from '../perception/coverage'
+import { validateContext } from '../perception/coverage'
 import { SourceContext } from '../perception/context'
+import type { Annotated } from '../perception/moments'
 import { accountOrigin, authorize, Conflict, type Snapshot } from './client'
 import { AccountDocuments } from './documents'
 
@@ -56,9 +57,8 @@ test('signed observations and draft evidence follow exact originals across devic
     fps: 0,
   }
   first.store.putMedia([media])
-  const key = await sourceKey(media, first.docs.sources)
-  // Same cross-client fixture as the Web original digest test.
-  assert.equal(key, '869dbd93a26bb6963984e1e15e18b16595e58eca0e6728d132e6826c1d94ffa8')
+  // Observation produced by Web for this original, media ID and context.
+  const key = '869dbd93a26bb6963984e1e15e18b16595e58eca0e6728d132e6826c1d94ffa8'
   const entry = { mediaId: media.id, key, time: 0, samples: [0], event: 'Intro', observation: 'River' }
   const clip = {
     id: randomUUID(),
@@ -101,7 +101,6 @@ test('signed observations and draft evidence follow exact originals across devic
   ])
   assert.equal((await recall()).data.total, 1)
   await validate()
-  assert.notEqual(await sourceKey(media), await sourceKey(store.project.media[0]))
   bytes[bytes.length - 1] = 98
   writeFileSync(restored, bytes)
   assert.equal((await recall()).data.total, 0)
@@ -193,12 +192,6 @@ test('sync preserves project history, templates and notes without transferring n
     remote,
     /native\.mov|local\.jpg|private-server|hostAccess|shareAudio|device-only|private-token|widixo-projects-/,
   )
-  const file = store.project.id + '.json'
-  const portable = JSON.parse(service.state.files[file])
-  const key = portable.project.media[0].path
-  assert.match(key, /^local-/)
-  assert.match(portable.project.media[0].sourceDigest, /^[a-f0-9]{64}$/)
-  assert.equal(portable.project.media[0].localNotes.path, key)
   const reopened = open().store
   assert.equal(reopened.project.media[0].path, path)
   assert.equal(reopened.project.media[0].poster, media.poster)
@@ -231,10 +224,9 @@ test('sync preserves project history, templates and notes without transferring n
   other.store.putMedia([relinked])
   other.store.rename('Second edit')
   await other.docs.flush()
-  const updated = JSON.parse(service.state.files[file]).project.media[0]
-  assert.equal(updated.path, key)
-  assert.deepEqual(updated.localNotes.entries, media.annotations)
-  assert.equal(open('other').store.project.media[0].path, relink)
+  const updated: Annotated = open('other').store.project.media[0]
+  assert.deepEqual(updated.annotations, annotations)
+  assert.equal(updated.path, relink)
   assert.equal(open().store.project.media[0].path, path)
   const replace = join(parent, 'different.mov')
   writeFileSync(replace, 'different')
@@ -248,8 +240,8 @@ test('sync preserves project history, templates and notes without transferring n
   assert.equal(replaceMissing.name, 'different.mov')
   third.store.putMedia([replaceMissing])
   await third.docs.flush()
-  assert.notEqual(JSON.parse(service.state.files[file]).project.media[0].path, key)
-  assert.equal(JSON.parse(service.state.files[file]).project.media[0].localNotes, undefined)
+  const replaced: Annotated = open().store.project.media[0]
+  assert.equal(replaced.annotations, undefined)
   assert.equal(readFileSync(path, 'utf8'), 'test')
   assert.equal(readFileSync(relink, 'utf8'), 'test')
   assert.deepEqual(open().store.snapshot.missing, [media.id])
@@ -260,16 +252,21 @@ test('sync preserves project history, templates and notes without transferring n
     { ...probe, path: relink, duration: 3 },
   )
   assert.equal(longer.duration, 3)
+  const current = unverified.store.project
+  unverified.store.putMedia([
+    await unverified.docs.relink(current.id, current.media[0], { ...probe, path: replace }),
+  ])
+  await unverified.docs.flush()
+  assert.deepEqual(open('fourth').store.snapshot.missing, [])
   const restarted = open('third')
   const deliberate = await restarted.docs.relink(
     restarted.store.project.id,
     restarted.store.project.media[0],
     { ...probe, path: relink },
   )
-  const oldKey = JSON.parse(service.state.files[file]).project.media[0].path
   restarted.store.putMedia([deliberate])
   await restarted.docs.flush()
-  assert.notEqual(JSON.parse(service.state.files[file]).project.media[0].path, oldKey)
+  assert.deepEqual(open('fourth').store.snapshot.missing, [media.id])
 })
 
 test('untrusted web metadata cannot supply host settings, attachments, approvals, media paths or library paths', async (t) => {

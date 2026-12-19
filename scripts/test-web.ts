@@ -10,6 +10,7 @@ import test from 'node:test'
 import { connect } from 'node:tls'
 import type { BrowserWindow } from 'electron'
 import type { Event, HostApproval } from '@widixo/core/shared/bridge'
+import type { ExtensionCatalog, ServerDetails } from '@widixo/core/shared/extensions'
 import { chromium, type Locator, type Page } from 'playwright-core'
 import { Controller } from '../src/main/controller'
 import { run } from '../src/main/process'
@@ -436,10 +437,12 @@ test(
         const errors: string[] = []
         page.on('pageerror', (e) => errors.push(e.message))
         const button = (name: string) => page.getByRole('button', { name, exact: true })
-        const category = page.locator('.settings-picker select')
+        const category = page.getByRole('combobox', { name: 'Choose settings category' })
+        const servers = page.getByRole('region', { name: 'MCP servers' })
+        const programField = servers.getByLabel('Program', { exact: true })
         const fits = async () => {
-          const clipped = await page
-            .locator('.extensions :is(button,input,textarea,select):visible')
+          const clipped = await servers
+            .locator(':is(button,input,textarea,select):visible')
             .evaluateAll((elements) =>
               elements
                 .filter((e) => {
@@ -451,15 +454,16 @@ test(
           assert.deepEqual(clipped, [])
         }
         await page.goto(url.href)
-        await page.locator('#device-name').fill('Phone layout')
-        await page.locator('.pair-submit').click()
-        await host.decide((await page.locator('.pair-code').innerText()).replace(/\s/g, ''), true)
-        await page.locator('.phone-header [aria-label^="Settings"]').click()
+        await page.getByLabel('Device name').fill('Phone layout')
+        await button('Connect').click()
+        const code = await page.getByText(/^[0-9A-F]{5}\s*[0-9A-F]{5}$/i).innerText()
+        await host.decide(code.replace(/\s/g, ''), true)
+        await page.getByRole('button', { name: /^Settings/ }).click()
         for (const theme of ['Dark', 'Light']) {
-          await category.selectOption('appearance')
+          await category.selectOption({ label: 'Appearance' })
           await button(theme).click()
-          assert.equal(await page.locator('html').getAttribute('data-theme'), theme.toLowerCase())
-          await category.selectOption('mcp')
+          await page.getByRole('button', { name: theme, exact: true, pressed: true }).waitFor()
+          await category.selectOption({ label: 'MCP servers' })
           await button('Add server').click()
           await page.getByRole('switch', { name: 'Custom headers' }).click()
           await page.getByLabel('Header name 1').fill('X-API-Key')
@@ -468,22 +472,22 @@ test(
             await page.getByLabel('Header name 1').scrollIntoViewIfNeeded()
             await page.screenshot({ path: resolve('.tmp/web-mcp-headers-' + theme + '.png') })
           }
-          await page.locator('.extensions select').selectOption('stdio')
+          await servers.getByLabel('Connection').selectOption({ label: 'Local program (stdio)' })
           await fits()
           if (process.env.CUTLINE_WEB_SHOTS) {
-            await page.locator('[name=command]').scrollIntoViewIfNeeded()
+            await programField.scrollIntoViewIfNeeded()
             await page.screenshot({ path: resolve('.tmp/web-mcp-program-' + theme + '.png') })
           }
           if (theme === 'Dark') await button('All servers').click()
         }
-        await page.locator('.extensions [name=name]').fill('phone-tools')
-        await page.locator('[name=command]').fill(process.execPath)
-        await page.locator('[name=args]').fill(program)
+        await servers.getByRole('textbox', { name: /^Name/ }).fill('phone-tools')
+        await programField.fill(process.execPath)
+        await servers.getByLabel(/^Arguments/).fill(program)
         const approve = async (verify: (p: HostApproval) => void) => {
           const deadline = AbortSignal.timeout(10_000)
           while (!prompts.length) {
             deadline.throwIfAborted()
-            const error = page.locator('.extensions [role=alert]')
+            const error = servers.getByRole('alert')
             if (await error.isVisible()) assert.fail(await error.innerText())
             await new Promise((resolve) => setTimeout(resolve, 25))
           }
@@ -507,11 +511,11 @@ test(
         await approve((action) => assert.match(action.detail, /list_assets/))
         const toggle = page.getByRole('switch', { name: 'Disable phone-tools' })
         await toggle.waitFor()
-        const [server] = await controller.extensions.servers.details()
+        const [server] = (await controller.command('server_list', {})) as ServerDetails[]
         assert.deepEqual(server.allowed, ['list_assets'])
         await controller.command('server_enable', { id: server.id, enabled: false })
         await page.getByRole('switch', { name: 'Enable phone-tools' }).waitFor()
-        await category.selectOption('skills')
+        await category.selectOption({ label: 'Skills' })
         const chooser = page.waitForEvent('filechooser')
         await button('Import Markdown').click()
         await (
@@ -523,7 +527,8 @@ test(
         })
         await button('Save skill').click()
         await page.getByRole('switch', { name: 'Disable phone-cuts' }).waitFor()
-        assert.ok((await controller.extensions.skills.list()).some((item) => item.name === 'phone-cuts'))
+        const catalog = (await controller.command('extensions', {})) as ExtensionCatalog
+        assert.ok(catalog.skills.some((item) => item.name === 'phone-cuts'))
         assert.deepEqual(errors, [])
       } finally {
         await browser.close()

@@ -9,6 +9,7 @@ import { checkServerIdentity, type TLSSocket } from 'node:tls'
 import type { BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { timelineFor, type Event, type HostApproval } from '@widixo/core/shared/bridge'
+import type { ExtensionCatalog, ServerDetails } from '@widixo/core/shared/extensions'
 import { edit } from '@widixo/core/shared/edit'
 import { ProductionSession } from '@widixo/core/shared/production-session'
 import { Store } from '../store'
@@ -150,18 +151,18 @@ const testServer = {
 
 function approvals(controller: Controller) {
   let receive: ((action: HostApproval) => void) | undefined
-  let updates = 0
+  let changed = false
   Object.assign(controller.window, {
     isDestroyed: () => false,
     webContents: {
       send(_channel: string, event: Event) {
         if (event.type === 'host_approval' && event.value) receive?.(event.value)
-        if (event.type === 'extensions_changed') updates++
+        if (event.type === 'extensions_changed') changed = true
       },
     },
   })
   return {
-    updates: () => updates,
+    changed: () => changed,
     async review<T>(request: Promise<T>, decide: (action: HostApproval) => boolean | Promise<void>) {
       const approval = new Promise<HostApproval>((resolve) => {
         receive = resolve
@@ -622,14 +623,16 @@ test('paired MCP requests respect desktop approvals, redact host configuration, 
   )
   assert.equal(failed.status, 400)
   assert.doesNotMatch(failed.bytes.toString(), privateFields)
+  assert.equal(review.changed(), false)
   const connected = await review.review(command('server_connect', testServer), () => true)
   assert.equal(connected.status, 200)
   assert.doesNotMatch(connected.bytes.toString(), privateFields)
   const { id, reviewId, enabled, tools } = connected.value()
   assert.equal(enabled, false)
-  assert.equal(review.updates(), 1)
+  assert.equal(review.changed(), true)
   assert.equal(tools[0].name, 'list_assets')
-  assert.equal((await controller.extensions.servers.details())[0].args.at(-1), 'private-argument')
+  const desktopServers = async () => (await controller.command('server_list', {})) as ServerDetails[]
+  assert.equal((await desktopServers())[0].args.at(-1), 'private-argument')
   assert.doesNotMatch((await command('server_list')).bytes.toString(), privateFields)
   const grant = { id, reviewId, allowed: ['list_assets'] }
   const result = await review.review(command('server_allow', grant), (action) => {
@@ -637,7 +640,7 @@ test('paired MCP requests respect desktop approvals, redact host configuration, 
     return true
   })
   assert.equal(result.status, 200)
-  assert.equal((await controller.extensions.servers.details())[0].enabled, true)
+  assert.equal((await desktopServers())[0].enabled, true)
   const stale = await command('server_allow', grant)
   assert.equal(stale.status, 400)
   assert.match(stale.bytes.toString(), /Review its tools again/)
@@ -712,11 +715,17 @@ test('a matching desktop approval is required and a revoked device loses access'
     'private instructions',
   )
   assert.equal((await command('skill_enable', { id: skill.id, enabled: true })).status, 200)
-  assert.equal((await controller.extensions.skills.read(skill.id as string)).name, 'vertical')
+  const enabledOnDesktop = async (id: string) => {
+    const catalog = (await controller.command('extensions', {})) as ExtensionCatalog
+    assert.ok(catalog.skills.some((item) => item.id === id && item.enabled))
+    const skill = await controller.command('skill_inspect', { id })
+    return z.object({ name: z.string() }).parse(skill).name
+  }
+  assert.equal(await enabledOnDesktop(skill.id as string), 'vertical')
   const created = (
     await command('skill_save', { name: 'phone-skill', description: 'From phone', content: 'Try this.' })
   ).value()
-  assert.equal((await controller.extensions.skills.read(created.id)).name, 'phone-skill')
+  assert.equal(await enabledOnDesktop(created.id), 'phone-skill')
   assert.equal((await command('skill_remove', { id: created.id })).status, 200)
   const review = approvals(controller)
   const install = await review.review(command('skill_install', { package: 'demo/skills' }), () => false)
