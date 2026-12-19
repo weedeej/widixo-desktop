@@ -11,6 +11,7 @@ import {
   matchMoments,
   measure,
   type Measured,
+  type Note,
 } from '@widixo/core/shared/perception/moments'
 import { scanVideo, stillTags } from './vision'
 export { termsFor, type Moment } from '@widixo/core/shared/perception/moments'
@@ -40,6 +41,8 @@ function notesFile(store: Store, media: Media, key: string) {
   return join(store.root, 'notes-' + hash([store.project.id, media.id, key]) + '.json')
 }
 
+export type Annotated = Media & { annotations?: Note[] }
+
 async function readNotes(file: string) {
   try {
     return z.array(note).parse(JSON.parse(await readFile(file, 'utf8')))
@@ -56,6 +59,13 @@ export async function annotate(
   note: string,
   signal: AbortSignal,
 ) {
+  if (store.documents) {
+    const entries = withAnnotation(media, (media as Annotated).annotations ?? [], time, note)
+    signal.throwIfAborted()
+    const next: Annotated = { ...media, annotations: entries }
+    store.putMedia([next])
+    return { mediaId: media.id, time, saved: !!note }
+  }
   const file = notesFile(store, media, await fingerprint(media))
   const entries = withAnnotation(media, await readNotes(file), time, note)
   signal.throwIfAborted()
@@ -91,6 +101,8 @@ export async function candidates(
     if ((await fingerprint(media)) !== key) throw new Error('Source changed during analysis.')
     await writeJson(file, spans)
   }
-  const notes = (await readNotes(notesFile(store, media, key))).sort((a, b) => a.time - b.time)
+  const notes = store.documents
+    ? ((media as Annotated).annotations ?? [])
+    : (await readNotes(notesFile(store, media, key))).sort((a, b) => a.time - b.time)
   return { cached, moments: matchMoments(media, spans, terms, notes) }
 }

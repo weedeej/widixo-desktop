@@ -1,7 +1,8 @@
 import { app, BrowserWindow, ipcMain, protocol, dialog, Menu } from 'electron'
 import { join } from 'node:path'
-import { existsSync, mkdirSync } from 'node:fs'
-import { Store } from './store'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { parseEnv } from 'node:util'
+import { Accounts } from './accounts/workspace'
 import { Controller } from './controller'
 import { addDemo, serveMedia } from './media'
 import { desktopHome } from './user-data'
@@ -32,7 +33,12 @@ else
 
 async function start() {
   Menu.setApplicationMenu(null)
-  const store = new Store(join(app.getPath('userData'), 'projects'))
+  const env = process.env.WIDIXO_ENV_FILE || join(__dirname, '..', '.env.local')
+  if (existsSync(env)) {
+    const config = parseEnv(readFileSync(env, 'utf8'))
+    for (const key of ['WIDIXO_ACCOUNT_ORIGIN', 'WIDIXO_COMPANION_WEB_ORIGIN'])
+      if (config[key] && process.env[key] === undefined) process.env[key] = config[key]
+  }
   const window = new BrowserWindow({
     width: 1500,
     height: 940,
@@ -57,24 +63,29 @@ async function start() {
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (e) => e.preventDefault())
   window.webContents.session.setPermissionRequestHandler((_wc, _type, callback) => callback(false))
-  protocol.handle('cutline', (request) => serveMedia(store, request))
-  const controller = new Controller(store, window)
-  window.on('closed', () => controller.dispose())
+  const accounts = new Accounts(profile, (store) => new Controller(store, window))
+  await accounts.start()
+  protocol.handle('cutline', (request) => serveMedia(accounts.controller.store, request))
+  window.on('closed', () => accounts.close())
   app.on('window-all-closed', () => app.quit())
   ipcMain.handle('command', (event, tool, args) => {
-    if (event.sender !== window.webContents) throw new Error('Untrusted window')
-    return controller.command(tool, args)
+    if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame)
+      throw new Error('Untrusted window')
+    return accounts.command(tool, args)
   })
   ipcMain.handle('drop', (event, paths) => {
-    if (event.sender === window.webContents) return controller.import(paths)
+    if (event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame)
+      return accounts.controller.import(paths)
   })
   ipcMain.on('window', (_event, action) => {
     if (action === 'close') window.close()
     if (action === 'minimize') window.minimize()
     if (action === 'maximize') window.isMaximized() ? window.unmaximize() : window.maximize()
   })
-  await controller.prune().catch(console.warn)
-  if (store.isNew) await addDemo(store, join(__dirname, 'assets', 'demo')).catch(console.warn)
+  const { store } = accounts.controller
+  await accounts.controller.prune().catch(console.warn)
+  if (store.isNew && !store.documents)
+    await addDemo(store, join(__dirname, 'assets', 'demo')).catch(console.warn)
   window.once('ready-to-show', () => window.show())
   await window.loadFile(join(__dirname, 'ui', 'index.html'))
 }

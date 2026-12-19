@@ -58,7 +58,11 @@ export async function acceptStory(store: Store, revision: string) {
     (await fingerprint(store, draft)) !== draft.review.fingerprint
   )
     throw new Error('The cut or its sources changed. Review a new preview before applying.')
-  await validateContext({ ...store.project, timeline: draft.timeline }, draft.context)
+  await validateContext(
+    { ...store.project, timeline: draft.timeline },
+    draft.context,
+    store.documents?.sources,
+  )
   store.requireStory(revision)
   const timeline = structuredClone(draft.timeline)
   for (const c of timeline.clips) if (c.decision) delete c.decision.locked
@@ -97,6 +101,7 @@ function scope(selection?: Selection) {
     : 'project'
 }
 export class Production extends ProductionSession {
+  declare readonly store: Store
   constructor(store: Store, selection?: Selection) {
     super(store, selection, scope)
   }
@@ -111,7 +116,7 @@ export class Production extends ProductionSession {
       draft.context && tools.context
         ? await tools.context.check(draft.timeline, draft.timeline, draft.context, true)
         : draft.context
-    await validateContext(project, context)
+    await validateContext(project, context, store.documents?.sources)
     const key = await fingerprint(store, draft)
     const cached = join(store.cache, 'review-' + (await previewKey(project)) + '.mp4')
     const file = existsSync(cached)

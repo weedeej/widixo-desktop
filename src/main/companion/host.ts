@@ -12,6 +12,7 @@ import { z } from 'zod'
 import { mediaExtensions, type CompanionStatus, type Event } from '@widixo/core/shared/bridge'
 import { editSchemas } from '@widixo/core/shared/edit'
 import type { Controller } from '../controller'
+import { extensionActions } from '../extensions/management'
 import { streamFile } from '../media'
 import { Session } from './session'
 import { Trust } from './trust'
@@ -41,7 +42,6 @@ const commands = new Set([
   'assist',
   'answer_brief',
   'steer',
-  'extensions',
   'save_direction',
   'suggest_direction',
   'remove_direction',
@@ -78,6 +78,7 @@ const commands = new Set([
   'render_preview',
   ...Object.keys(editSchemas),
 ])
+const library = new Set(['extensions', 'skill_inspect', 'server_list', ...Object.keys(extensionActions)])
 const call = z.strictObject({
   tool: z.string(),
   args: z.record(z.string(), z.unknown()).default({}),
@@ -438,6 +439,33 @@ export class CompanionHost {
         this.checkProject(projectId)
         const page = this.controller.store.olderMessages(args.projectId, args.before)
         return send(res, { ...page, messages: session.chat(page.messages) })
+      }
+      if (library.has(tool)) {
+        this.checkProject(projectId)
+        const request = new AbortController()
+        res.once('close', () => request.abort())
+        const active = AbortSignal.any([session.abort.signal, request.signal])
+        try {
+          const result = await this.controller.command(tool, args, true, active)
+          active.throwIfAborted()
+          return send(res, result)
+        } catch (error) {
+          // Host exceptions can contain a program, file path or credential. Only
+          // relay known-safe actionable messages from our own command handlers.
+          const safe = [
+            'Desktop approval declined.',
+            'This server changed. Review its tools again.',
+            'Choose a different name for this server.',
+            'Choose at least one tool first.',
+            'Wait for the current task or stop it first.',
+            'Stopped',
+          ]
+          const message =
+            error instanceof Error && safe.includes(error.message)
+              ? error.message
+              : 'Could not complete this action. Check the settings on the desktop.'
+          return send(res, message, 400)
+        }
       }
       if (!commands.has(tool)) return send(res, 'That action is only available on the host.', 403)
       if (!['provider', 'engines', 'stop_preview'].includes(tool)) this.checkProject(projectId)

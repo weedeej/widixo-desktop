@@ -3,8 +3,9 @@ import { existsSync } from 'node:fs'
 import { lstat, mkdtemp, open, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
+import { skillBytes } from '@widixo/core/shared/extensions'
 
-export const skillLimit = 64 * 1024
+export const skillLimit = skillBytes
 const missing = 'Install Node.js with npm and npx on the desktop, then restart Widixo.'
 
 export async function readMarkdown(path: string, limit = skillLimit) {

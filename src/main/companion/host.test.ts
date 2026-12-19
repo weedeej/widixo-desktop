@@ -5,10 +5,10 @@ import { request } from 'node:https'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
-import type { TLSSocket } from 'node:tls'
+import { checkServerIdentity, type TLSSocket } from 'node:tls'
 import type { BrowserWindow } from 'electron'
 import { z } from 'zod'
-import { timelineFor } from '@widixo/core/shared/bridge'
+import { timelineFor, type Event, type HostApproval } from '@widixo/core/shared/bridge'
 import { edit } from '@widixo/core/shared/edit'
 import { ProductionSession } from '@widixo/core/shared/production-session'
 import { Store } from '../store'
@@ -114,6 +114,8 @@ async function webClient(host: CompanionHost) {
           agent: false,
           ca: ca.toString(),
           rejectUnauthorized: true,
+          // Verify the loopback upstream even when simulating a proxy's Host.
+          checkServerIdentity: (_, cert) => checkServerIdentity('127.0.0.1', cert),
           headers,
         },
         resolve,
@@ -133,6 +135,96 @@ async function webClient(host: CompanionHost) {
   }
   return { send, api, port }
 }
+
+const privateFields =
+  /"command"|"args"|"env"|listed-tools\.cjs|private-argument|CUTLINE_TEST_MISSING_ENV|node\.exe/
+const testServer = {
+  name: 'sample',
+  description: 'Paired test',
+  transport: 'stdio',
+  url: '',
+  command: process.execPath,
+  args: [resolve(__dirname, '../../../scripts/fixtures/listed-tools.cjs'), 'private-argument'],
+  env: ['PATH'],
+}
+
+function approvals(controller: Controller) {
+  let receive: ((action: HostApproval) => void) | undefined
+  let updates = 0
+  Object.assign(controller.window, {
+    isDestroyed: () => false,
+    webContents: {
+      send(_channel: string, event: Event) {
+        if (event.type === 'host_approval' && event.value) receive?.(event.value)
+        if (event.type === 'extensions_changed') updates++
+      },
+    },
+  })
+  return {
+    updates: () => updates,
+    async review<T>(request: Promise<T>, decide: (action: HostApproval) => boolean | Promise<void>) {
+      const approval = new Promise<HostApproval>((resolve) => {
+        receive = resolve
+      })
+      const action = await Promise.race([
+        approval,
+        request.then(() => assert.fail('Expected desktop approval')),
+      ])
+      receive = undefined
+      const accept = await decide(action)
+      if (typeof accept === 'boolean')
+        await controller.command('answer_host_approval', { id: action.id, accept })
+      return request
+    },
+  }
+}
+
+test('an external PWA pairs only on the configured HTTPS origin and uses a separate credential', async (t) => {
+  const { host, controller, projectId } = await desktop(t)
+  const previous = process.env.WIDIXO_COMPANION_WEB_ORIGIN
+  t.after(() => {
+    if (previous === undefined) delete process.env.WIDIXO_COMPANION_WEB_ORIGIN
+    else process.env.WIDIXO_COMPANION_WEB_ORIGIN = previous
+  })
+  for (const invalid of [
+    'http://example.org',
+    'https://user@example.org',
+    'https://example.org/path',
+    'https://example.org?token',
+  ]) {
+    process.env.WIDIXO_COMPANION_WEB_ORIGIN = invalid
+    await assert.rejects(host.startWeb(0), /one HTTPS origin/)
+  }
+  const origin = 'https://studio.example.org'
+  process.env.WIDIXO_COMPANION_WEB_ORIGIN = origin
+  const web = await webClient(host)
+  assert.equal(host.status.web?.externalUrl, origin + '/')
+  assert.match(host.status.web!.url, /^https:\/\/127\.0\.0\.1:/)
+  const external = { ...web.api, Host: 'studio.example.org', Origin: origin }
+  for (const headers of [
+    { ...external, Origin: web.api.Origin },
+    { ...external, Host: 'untrusted.example.org', 'X-Forwarded-Host': external.Host },
+    { ...external, Origin: 'https://untrusted.example.org' },
+  ])
+    assert.equal((await web.send('/pair', { name: 'Web' }, headers)).status, 403)
+  const pair = await web.send('/pair', { name: 'Browser' }, external)
+  assert.equal(pair.status, 200)
+  const Cookie = pair.cookie!.split(';')[0]
+  assert.match(Cookie, /^__Host-cutline-443=/)
+  const connected = { ...external, Cookie }
+  await host.decide(pair.value().code, true)
+  assert.equal((await web.send('/status', undefined, connected)).value().status, 'connected')
+  const replay = { ...web.api, Cookie: Cookie.replace('-443=', '-' + web.port + '=') }
+  assert.equal((await web.send('/command', { tool: 'state' }, replay)).status, 401)
+  const command = (tool: string, args = {}) => web.send('/command', { tool, projectId, args }, connected)
+  const review = approvals(controller)
+  const response = await review.review(command('server_connect', testServer), () => true)
+  assert.equal(response.status, 200)
+  assert.equal(response.value().enabled, false)
+  assert.doesNotMatch(response.text, privateFields)
+  assert.equal((await command('server_remove', { id: response.value().id })).status, 200)
+  assert.deepEqual(await controller.command('server_list', {}), [])
+})
 
 test('the web listener requires same-origin requests and rejects Android credentials', async (t) => {
   const { host, token, send, command, pair } = await desktop(t)
@@ -512,6 +604,64 @@ test('companion can compose a source, seek in its WAV and place it on the host t
   assert.equal(store.project.timeline.clips[0].mediaId, mediaId)
 })
 
+test('paired MCP requests respect desktop approvals, redact host configuration, and sync both ways', async (t) => {
+  const { host, controller, pair, command, send } = await desktop(t)
+  await pair()
+  const review = approvals(controller)
+  await controller.command('host_access', { mode: 'full' })
+  const denied = await review.review(command('server_connect', testServer), (action) => {
+    assert.match(action.detail, /private-argument/)
+    return false
+  })
+  assert.match(denied.bytes.toString(), /Desktop approval declined/)
+  assert.doesNotMatch(denied.bytes.toString(), privateFields)
+  assert.deepEqual((await command('server_list')).value(), [])
+  const failed = await review.review(
+    command('server_connect', { ...testServer, env: ['CUTLINE_TEST_MISSING_ENV'] }),
+    () => true,
+  )
+  assert.equal(failed.status, 400)
+  assert.doesNotMatch(failed.bytes.toString(), privateFields)
+  const connected = await review.review(command('server_connect', testServer), () => true)
+  assert.equal(connected.status, 200)
+  assert.doesNotMatch(connected.bytes.toString(), privateFields)
+  const { id, reviewId, enabled, tools } = connected.value()
+  assert.equal(enabled, false)
+  assert.equal(review.updates(), 1)
+  assert.equal(tools[0].name, 'list_assets')
+  assert.equal((await controller.extensions.servers.details())[0].args.at(-1), 'private-argument')
+  assert.doesNotMatch((await command('server_list')).bytes.toString(), privateFields)
+  const grant = { id, reviewId, allowed: ['list_assets'] }
+  const result = await review.review(command('server_allow', grant), (action) => {
+    assert.match(action.detail, /List assets/)
+    return true
+  })
+  assert.equal(result.status, 200)
+  assert.equal((await controller.extensions.servers.details())[0].enabled, true)
+  const stale = await command('server_allow', grant)
+  assert.equal(stale.status, 400)
+  assert.match(stale.bytes.toString(), /Review its tools again/)
+  await controller.command('server_enable', { id, enabled: false })
+  const events = await send('/events?since=0')
+  assert.doesNotMatch(events.bytes.toString(), privateFields)
+  assert.ok(events.value().events.some((event: Event) => event.type === 'extensions_changed'))
+  assert.equal((await command('server_list')).value()[0].enabled, false)
+  const refreshed = await review.review(command('server_refresh', { id }), () => true)
+  assert.equal(refreshed.status, 200)
+  assert.doesNotMatch(refreshed.bytes.toString(), privateFields)
+  assert.deepEqual(refreshed.value().allowed, [])
+  const revoked = await review.review(command('server_refresh', { id }), async (action) => {
+    const pending = await send('/events?since=0')
+    assert.doesNotMatch(pending.bytes.toString(), privateFields)
+    assert.ok(!pending.bytes.toString().includes(action.id))
+    assert.equal((await command('answer_host_approval', { id: action.id, accept: true })).status, 403)
+    await host.revoke()
+  })
+  assert.equal(revoked.status, 400)
+  assert.equal(await controller.command('pending_host_approval', {}), null)
+  assert.equal((await command('server_list')).status, 401)
+})
+
 test('a matching desktop approval is required and a revoked device loses access', async (t) => {
   const { host, send, command, controller } = await desktop(t)
   const skill = await controller.command('skill_save', {
@@ -545,18 +695,6 @@ test('a matching desktop approval is required and a revoked device loses access'
     'import',
     'relink',
     'skill_import',
-    'skill_install',
-    'skill_inspect',
-    'skill_save',
-    'skill_enable',
-    'skill_remove',
-    'server_list',
-    'server_connect',
-    'server_enable',
-    'server_allow',
-    'server_refresh',
-    'server_sign_out',
-    'server_remove',
   ]) {
     assert.equal((await command(tool)).status, 403)
   }
@@ -565,9 +703,24 @@ test('a matching desktop approval is required and a revoked device loses access'
   assert.ok(catalog.value().skills.some((item: { id: string }) => item.id === skill.id))
   assert.doesNotMatch(catalog.bytes.toString(), /private instructions/)
   await controller.command('skill_enable', { id: skill.id, enabled: false })
-  assert.ok(
-    !(await command('extensions')).value().skills.some((item: { id: string }) => item.id === skill.id),
+  const updated = (await command('extensions'))
+    .value()
+    .skills.find((item: { id: string }) => item.id === skill.id)
+  assert.equal(updated.enabled, false)
+  assert.equal(
+    (await command('skill_inspect', { id: skill.id })).value().content.trim(),
+    'private instructions',
   )
+  assert.equal((await command('skill_enable', { id: skill.id, enabled: true })).status, 200)
+  assert.equal((await controller.extensions.skills.read(skill.id as string)).name, 'vertical')
+  const created = (
+    await command('skill_save', { name: 'phone-skill', description: 'From phone', content: 'Try this.' })
+  ).value()
+  assert.equal((await controller.extensions.skills.read(created.id)).name, 'phone-skill')
+  assert.equal((await command('skill_remove', { id: created.id })).status, 200)
+  const review = approvals(controller)
+  const install = await review.review(command('skill_install', { package: 'demo/skills' }), () => false)
+  assert.match(install.bytes.toString(), /Desktop approval declined/)
   host.revoke()
   assert.equal((await send('/events?since=0')).status, 401)
   assert.equal((await command('state')).status, 401)

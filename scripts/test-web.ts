@@ -9,6 +9,7 @@ import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { connect } from 'node:tls'
 import type { BrowserWindow } from 'electron'
+import type { Event, HostApproval } from '@widixo/core/shared/bridge'
 import { chromium, type Locator, type Page } from 'playwright-core'
 import { Controller } from '../src/main/controller'
 import { run } from '../src/main/process'
@@ -393,6 +394,146 @@ async function checkLiveComposer(page: Page, controller: Controller) {
   await button('Send').waitFor()
   await button('Library').tap()
 }
+
+test(
+  'paired phone settings sync skills and approved MCP tools in both themes',
+  { timeout: 120_000 },
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'widixo-settings-'))
+    const store = new Store(join(root, 'projects'))
+    store.configure({ linked: false })
+    const prompts: HostApproval[] = []
+    const window = {
+      isDestroyed: () => false,
+      webContents: {
+        send(_channel: string, event: Event) {
+          if (event.type === 'host_approval' && event.value) prompts.push(event.value)
+        },
+      },
+    } as unknown as BrowserWindow
+    const controller = new Controller(store, window)
+    const host = controller.companion
+    try {
+      const program = resolve(__dirname, 'fixtures/listed-tools.cjs')
+      await host.start('127.0.0.1', 0)
+      await host.startWeb(0)
+      const url = new URL(host.status.web!.url)
+      const spki = await pin(url, host.webCertificate())
+      const browser = await chromium.launch({
+        channel: process.env.CUTLINE_WEB_CHANNEL || 'chrome',
+        args: [
+          '--ignore-certificate-errors-spki-list=' + spki,
+          '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+        ],
+      })
+      try {
+        const page = await browser.newPage({
+          viewport: { width: 320, height: 700 },
+          hasTouch: true,
+          isMobile: true,
+        })
+        page.setDefaultTimeout(10_000)
+        const errors: string[] = []
+        page.on('pageerror', (e) => errors.push(e.message))
+        const button = (name: string) => page.getByRole('button', { name, exact: true })
+        const category = page.locator('.settings-picker select')
+        const fits = async () => {
+          const clipped = await page
+            .locator('.extensions :is(button,input,textarea,select):visible')
+            .evaluateAll((elements) =>
+              elements
+                .filter((e) => {
+                  const box = e.getBoundingClientRect()
+                  return box.width < 1 || box.left < -1 || box.right > innerWidth + 1
+                })
+                .map((e) => e.getAttribute('name') || e.getAttribute('aria-label') || e.textContent),
+            )
+          assert.deepEqual(clipped, [])
+        }
+        await page.goto(url.href)
+        await page.locator('#device-name').fill('Phone layout')
+        await page.locator('.pair-submit').click()
+        await host.decide((await page.locator('.pair-code').innerText()).replace(/\s/g, ''), true)
+        await page.locator('.phone-header [aria-label^="Settings"]').click()
+        for (const theme of ['Dark', 'Light']) {
+          await category.selectOption('appearance')
+          await button(theme).click()
+          assert.equal(await page.locator('html').getAttribute('data-theme'), theme.toLowerCase())
+          await category.selectOption('mcp')
+          await button('Add server').click()
+          await page.getByRole('switch', { name: 'Custom headers' }).click()
+          await page.getByLabel('Header name 1').fill('X-API-Key')
+          await fits()
+          if (process.env.CUTLINE_WEB_SHOTS) {
+            await page.getByLabel('Header name 1').scrollIntoViewIfNeeded()
+            await page.screenshot({ path: resolve('.tmp/web-mcp-headers-' + theme + '.png') })
+          }
+          await page.locator('.extensions select').selectOption('stdio')
+          await fits()
+          if (process.env.CUTLINE_WEB_SHOTS) {
+            await page.locator('[name=command]').scrollIntoViewIfNeeded()
+            await page.screenshot({ path: resolve('.tmp/web-mcp-program-' + theme + '.png') })
+          }
+          if (theme === 'Dark') await button('All servers').click()
+        }
+        await page.locator('.extensions [name=name]').fill('phone-tools')
+        await page.locator('[name=command]').fill(process.execPath)
+        await page.locator('[name=args]').fill(program)
+        const approve = async (verify: (p: HostApproval) => void) => {
+          const deadline = AbortSignal.timeout(10_000)
+          while (!prompts.length) {
+            deadline.throwIfAborted()
+            const error = page.locator('.extensions [role=alert]')
+            if (await error.isVisible()) assert.fail(await error.innerText())
+            await new Promise((resolve) => setTimeout(resolve, 25))
+          }
+          const action = prompts.shift()!
+          verify(action)
+          await controller.command('answer_host_approval', { id: action.id, accept: true })
+        }
+        await button('Start and list tools').click()
+        await approve((action) =>
+          assert.deepEqual(JSON.parse(action.detail), {
+            command: process.execPath,
+            args: [program],
+            env: [],
+          }),
+        )
+        await page.getByRole('checkbox', { name: /list_assets/ }).check()
+        await fits()
+        if (process.env.CUTLINE_WEB_SHOTS)
+          await page.screenshot({ path: resolve('.tmp/web-mcp-tools.png') })
+        await button('Save and enable').click()
+        await approve((action) => assert.match(action.detail, /list_assets/))
+        const toggle = page.getByRole('switch', { name: 'Disable phone-tools' })
+        await toggle.waitFor()
+        const [server] = await controller.extensions.servers.details()
+        assert.deepEqual(server.allowed, ['list_assets'])
+        await controller.command('server_enable', { id: server.id, enabled: false })
+        await page.getByRole('switch', { name: 'Enable phone-tools' }).waitFor()
+        await category.selectOption('skills')
+        const chooser = page.waitForEvent('filechooser')
+        await button('Import Markdown').click()
+        await (
+          await chooser
+        ).setFiles({
+          name: 'phone-cuts.md',
+          mimeType: 'text/markdown',
+          buffer: Buffer.from('# Phone cuts\nCut on beats.'),
+        })
+        await button('Save skill').click()
+        await page.getByRole('switch', { name: 'Disable phone-cuts' }).waitFor()
+        assert.ok((await controller.extensions.skills.list()).some((item) => item.name === 'phone-cuts'))
+        assert.deepEqual(errors, [])
+      } finally {
+        await browser.close()
+      }
+    } finally {
+      controller.dispose()
+      await rm(root, { recursive: true, force: true, maxRetries: 4 })
+    }
+  },
+)
 
 test(
   'PWA pairs, edits, plays, exports and revokes through the real companion host',

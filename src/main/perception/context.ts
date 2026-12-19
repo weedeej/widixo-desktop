@@ -9,7 +9,7 @@ export { contextTools } from '@widixo/core/shared/perception/context'
 export class SourceContext extends ReviewContext {
   constructor(store: Store, pool: () => Media[]) {
     super(store, pool, {
-      sourceKey,
+      sourceKey: (media) => sourceKey(media, store.documents?.sources),
       inspectFrames,
       surveySheets,
       batchSize: 30,

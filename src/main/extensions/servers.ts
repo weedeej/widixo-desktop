@@ -1,6 +1,6 @@
 import { safeStorage, shell } from 'electron'
 import { mkdir, readFile, writeFile, rename, unlink } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { isAbsolute, join } from 'node:path'
 import { z } from 'zod'
 import type { ServerDetails, ServerItem } from '@widixo/core/shared/extensions'
@@ -87,7 +87,7 @@ function customHeaders(raw: unknown) {
   }
   return result.data
 }
-const input = config.extend({
+export const serverInput = config.extend({
   headers: z.unknown().optional(),
   token: z
     .string()
@@ -110,9 +110,15 @@ type Entry = z.infer<typeof saved>
 function summary({ id, name, description, enabled }: Entry): ServerItem {
   return { id, name, description, enabled }
 }
+function reviewId({ id, tools, allowed }: Entry) {
+  return createHash('sha256')
+    .update(JSON.stringify([id, tools, allowed]))
+    .digest('hex')
+}
 function details({ secret, oauth, headers, tools, ...entry }: Entry): ServerDetails {
   return {
     ...entry,
+    reviewId: reviewId({ ...entry, tools }),
     hasToken: !!secret,
     hasOAuth: !!oauth,
     headerCount: entry.headerCount ?? 0,
@@ -142,8 +148,8 @@ const encryption = {
   },
 }
 
-// Mutations run in the controller's exclusive job. Only desktop commands can
-// change credentials, launch a new program or grant access to its tools.
+// Mutations run in the controller's exclusive job. The desktop authorizes
+// connections, program launches and tool grants requested by a paired device.
 export class ServerLibrary {
   private directory: string
   private file: string
@@ -230,7 +236,7 @@ export class ServerLibrary {
     entry.oauth = undefined
   }
   async connect(raw: unknown, signal: AbortSignal) {
-    const { token, headers, ...info } = input.parse(raw)
+    const { token, headers, ...info } = serverInput.parse(raw)
     if (info.transport === 'http') {
       if (!safeUrl(info.url))
         throw new Error(
@@ -283,9 +289,11 @@ export class ServerLibrary {
     await this.save(entries)
     return details(entry)
   }
-  async allow(id: string, names: unknown) {
+  async allow(id: string, names: unknown, reviewed?: string) {
     const entries = await this.load()
     const entry = find(entries, id)
+    if (reviewed !== undefined && reviewed !== reviewId(entry))
+      throw new Error('This server changed. Review its tools again.')
     const allowed = [...new Set(z.array(z.string()).max(48).parse(names))]
     if (allowed.some((name) => !entry.tools.some((tool) => tool.name === name)))
       throw new Error('Review the available tools again.')

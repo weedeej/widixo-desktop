@@ -4,6 +4,12 @@ import { readdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { Extensions } from './extensions'
+import {
+  companionDetails,
+  extensionActions,
+  isExtensionAction,
+  manageExtension,
+} from './extensions/management'
 import { z } from 'zod'
 import {
   changeModel,
@@ -34,6 +40,7 @@ import { run } from './process'
 import { checkOriginal, workshopStatus, workspaceRoot } from './workshop/engine'
 import { HostApprovals } from './workshop/approvals'
 import { CompanionHost } from './companion/host'
+import { Trust } from './companion/trust'
 import { UpdateService } from './updates/service'
 import { Dependencies } from './dependencies/manager'
 
@@ -76,11 +83,15 @@ export class Controller {
   ) {
     this.tools = new Tools(store)
     this.extensions = new Extensions(dirname(store.root))
-    this.companion = new CompanionHost(this)
+    this.companion = new CompanionHost(
+      this,
+      store.documents ? new Trust(join(dirname(store.root), 'companion.dat')) : undefined,
+    )
     void this.companion.restore()
     store.onChange = (value) => this.emit({ type: 'state', value })
   }
   private emit = (event: Event) => {
+    if (this.disposed) return
     if (event.type === 'state') {
       const { project } = event.value
       for (const { task, media, projectId } of this.sources.values())
@@ -95,7 +106,12 @@ export class Controller {
     this.companion.publish(event)
     if (!this.window.isDestroyed()) this.window.webContents.send('change', event)
   }
+  private disposed = false
+  get busy() {
+    return !!this.task || this.companion.busy || this.restarting
+  }
   dispose() {
+    this.disposed = true
     this.task?.abort()
     this.companion.dispose()
     for (const monitor of this.monitors.values()) monitor.task.abort()
@@ -289,22 +305,59 @@ export class Controller {
     return this.job('Relinking', async (signal) => {
       await checkOriginal(this.store, path)
       const replacement = await probeMedia(path, this.store.cache, signal)
+      const restored = this.store.documents
+        ? await this.store.documents.relink(this.store.project.id, old, replacement)
+        : { ...replacement, id: old.id, context: old.context }
       if (
-        replacement.kind !== old.kind ||
-        replacement.duration + 1e-7 < old.duration ||
-        (!replacement.hasAudio && old.hasAudio)
+        restored.kind !== old.kind ||
+        restored.duration + 1e-7 < old.duration ||
+        (!restored.hasAudio && old.hasAudio)
       ) {
         throw new Error(
           'Choose the same media type with at least the original duration and audio tracks.',
         )
       }
-      this.store.putMedia([{ ...replacement, id: old.id, context: old.context }])
+      signal.throwIfAborted()
+      this.store.putMedia([restored])
     })
   }
-  async command(tool: string, a: Record<string, any>, phone = false) {
-    if (this.restarting) throw new Error('Widixo is restarting.')
+  private extensionsChanged(phone: boolean) {
+    if (this.disposed) return
+    // The initiating client already refreshes its catalog when the command resolves.
+    const event: Event = { type: 'extensions_changed', value: null }
+    if (!phone) this.companion.publish(event)
+    else if (!this.window.isDestroyed()) this.window.webContents.send('change', event)
+  }
+  async command(tool: string, a: Record<string, any>, phone = false, session?: AbortSignal) {
+    if (this.restarting || this.disposed) throw new Error('Widixo is restarting.')
     const { store, tools } = this
     const { project } = store
+    if (tool === 'skill_inspect') return this.extensions.skills.inspect(z.string().parse(a.id))
+    if (tool === 'server_list') {
+      const servers = await this.extensions.servers.details()
+      return phone ? servers.map(companionDetails) : servers
+    }
+    if (isExtensionAction(tool)) {
+      return this.job(extensionActions[tool], async (signal) => {
+        if (phone && !session) throw new Error('Pair with this desktop first.')
+        const result = await manageExtension(
+          this.extensions,
+          tool,
+          a,
+          session ? AbortSignal.any([session, signal]) : signal,
+          phone
+            ? async (action, pending) => {
+                this.emit({ type: 'progress', value: { label: 'Waiting for desktop approval' } })
+                const approved = await this.approvals.request(action, pending)
+                if (approved) this.emit({ type: 'progress', value: { label: extensionActions[tool] } })
+                return approved
+              }
+            : undefined,
+        )
+        this.extensionsChanged(phone)
+        return result
+      })
+    }
     if (!phone)
       switch (tool) {
         case 'pending_host_approval':
@@ -335,69 +388,18 @@ export class Controller {
             await dependencies.select('yt-dlp', path, signal)
             return dependencies.selected('yt-dlp')
           })
-        case 'skill_inspect':
-          return this.extensions.skills.inspect(z.string().parse(a.id))
-        case 'skill_install':
-          return this.job('Installing skills', (signal) =>
-            this.extensions.skills.installPackage(
-              z.string().parse(a.package),
-              signal,
-              z.string().optional().parse(a.category),
-            ),
-          )
         case 'skill_import':
           return this.job('Importing skill', async () => {
             const result = await dialog.showOpenDialog(this.window, {
               properties: ['openFile'],
               filters: [{ name: 'Markdown skill', extensions: ['md'] }],
             })
-            if (!result.canceled && result.filePaths[0])
-              return this.extensions.skills.install(result.filePaths[0])
+            if (!result.canceled && result.filePaths[0]) {
+              const skill = await this.extensions.skills.install(result.filePaths[0])
+              this.extensionsChanged(false)
+              return skill
+            }
           })
-        case 'skill_save':
-          return this.job('Saving skill', () =>
-            this.extensions.skills.save(
-              z.string().parse(a.name),
-              z.string().parse(a.description),
-              z.string().parse(a.content),
-              z.string().optional().parse(a.id),
-              z.string().optional().parse(a.category),
-            ),
-          )
-        case 'skill_category':
-          return this.job('Updating skill', () =>
-            this.extensions.skills.setCategory(z.string().parse(a.id), z.string().parse(a.category)),
-          )
-        case 'skill_enable':
-          return this.job('Updating skill', () =>
-            this.extensions.skills.setEnabled(z.string().parse(a.id), z.boolean().parse(a.enabled)),
-          )
-        case 'skill_remove':
-          return this.job('Removing skill', () => this.extensions.skills.remove(z.string().parse(a.id)))
-        case 'server_list':
-          return this.extensions.servers.details()
-        case 'server_connect':
-          return this.job('Checking MCP server', (signal) => this.extensions.servers.connect(a, signal))
-        case 'server_refresh':
-          return this.job('Checking MCP tools', (signal) =>
-            this.extensions.servers.refresh(z.uuid().parse(a.id), signal, a.headers),
-          )
-        case 'server_allow':
-          return this.job('Saving MCP tools', () =>
-            this.extensions.servers.allow(z.uuid().parse(a.id), a.allowed),
-          )
-        case 'server_enable':
-          return this.job('Updating MCP server', () =>
-            this.extensions.servers.enable(z.uuid().parse(a.id), z.boolean().parse(a.enabled)),
-          )
-        case 'server_sign_out':
-          return this.job('Signing out of MCP', () =>
-            this.extensions.servers.signOut(z.uuid().parse(a.id)),
-          )
-        case 'server_remove':
-          return this.job('Removing MCP server', () =>
-            this.extensions.servers.remove(z.uuid().parse(a.id)),
-          )
         case 'editor_ready':
           return this.updates.ready()
         case 'check_update':
@@ -462,7 +464,7 @@ export class Controller {
       }
     switch (tool) {
       case 'extensions':
-        return this.extensions.catalog(phone)
+        return this.extensions.catalog()
       case 'state':
         return store.snapshot
       case 'older_messages':

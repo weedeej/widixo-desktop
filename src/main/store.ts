@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Store as ProjectStore } from '@widixo/core/shared/store'
+import type { AccountDocuments } from './accounts/documents'
 
 function read<T>(path: string): T {
   return JSON.parse(readFileSync(path, 'utf8'))
@@ -12,13 +13,19 @@ function atomic(path: string, data: unknown) {
 }
 
 export class Store extends ProjectStore {
-  constructor(root: string) {
-    super(root, {
-      join,
-      exists: existsSync,
-      mkdir: (folder) => mkdirSync(folder, { recursive: true }),
-      read,
-      write: atomic,
-    })
+  constructor(
+    root: string,
+    readonly documents?: AccountDocuments,
+  ) {
+    super(
+      root,
+      documents ?? {
+        join,
+        exists: existsSync,
+        mkdir: (folder) => mkdirSync(folder, { recursive: true }),
+        read,
+        write: atomic,
+      },
+    )
   }
 }

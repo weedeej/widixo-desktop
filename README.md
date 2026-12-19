@@ -19,6 +19,16 @@ npm start
 
 Manual editing, local analysis, instrumental music, saving creative templates and export work without a Codex account. To generate a rough cut or suggest creative rules, install Codex CLI (`npm install -g @openai/codex`) and link it in Settings. Widixo uses your existing CLI login or starts its browser sign-in. Set `CUTLINE_CODEX` to the absolute path of a native Codex executable for a custom installation. The [app-server interface](https://developers.openai.com/codex/app-server/) uses experimental dynamic tools.
 
+## Widixo account
+
+Choose **As guest** to keep editing your local library, or **Sign in** to open Widixo Web in your usual browser. Confirm **Connect desktop** in the browser. Reopen the account dialog from the title bar to sync or sign out. Existing local projects stay in the guest library. Each signed-in account has its own local media links, settings, extensions and paired devices. Switching profiles disconnects the previous companion session. The Codex CLI connection is independent of Widixo sign-in.
+
+Start the private Widixo Web service for account access. Desktop uses `http://127.0.0.1:4318` by default. To change the address, set `WIDIXO_ACCOUNT_ORIGIN` in the environment or copy `.env.example` to `.env.local` in the source checkout. Packaged launches can set `WIDIXO_ENV_FILE` to an absolute file path. Process values take precedence. Configure provider credentials only on the Web service.
+
+Signed-in projects save locally and sync edits, history, checkpoints, storyboards, templates, annotations and conversations. Desktop and Web check for changes when they regain focus and the editor is idle. Choose **Sync now** on Desktop to check manually. Relink original files once on each device. File paths, previews, exports, credentials and host permissions stay local. If two clients edit the same document, **Load synced copy** saves the local state to a `conflict-*.json` backup in that account's projects directory before loading the shared version.
+
+Annotated and analyzed originals use a local content digest so the same bytes can restore evidence at a different path. Replacing a source clears its old analysis and requires relinking the new source on other devices. If an older project contains analysis without a digest, open and save it with the original available before moving it.
+
 ## Preview media
 
 On Android and the web companion, drag the divider below the preview up to give the selected panel the full workspace. Drag it down to restore the preview. In a side-by-side layout, drag left to expand and right to restore. You can also tap the divider. Hiding the preview pauses playback. Switching panels keeps your layout until you change projects.
@@ -69,7 +79,7 @@ Use only sources you trust. Package installation needs Node.js, npm, npx, Git an
 
 ### Optional MCP tools
 
-Widixo ships with an empty server list. No asset service is connected. In **Settings → MCP servers** on the desktop, add a server you trust.
+Widixo ships with an empty server list. No asset service is connected. In **Settings → MCP servers** on desktop or a paired device, add a server you trust.
 
 - For **Streamable HTTP**, enter an HTTPS endpoint. HTTP also works on localhost. Leave **Bearer token** blank to detect OAuth automatically. If the provider requires sign-in, finish in the desktop browser. Public servers can connect without sign-in. You can supply a bearer token directly if the service provides one.
 - Turn on **Custom headers** for extra HTTP fields such as `X-API-Key`. Enter up to 24 distinct names and single-line values. Widixo manages fields such as `Authorization` and `Cookie`. Tokens, OAuth credentials and custom header values are encrypted on the desktop.
@@ -79,7 +89,9 @@ Connecting or refreshing contacts the service or starts the program to list tool
 
 To replace saved headers, open the server, choose **Change custom headers**, re-enter the full set and choose **Reconnect and review**. Switching off headers before reconnecting removes the saved set. **Sign out** clears local OAuth credentials and tool approvals. To revoke access at the provider, use its account settings. To change the endpoint or bearer token, remove and add the server again.
 
-Use `@your-server` to choose a server directly. Assistant can also discover enabled skills and approved MCP tools, and reuse relevant selections in follow-ups. Tell Assistant when you want to change or stop using a tool. A paired phone can use enabled servers and skills. Management and credentials stay on the desktop. Codex receives a directory of enabled skills, servers and approved tool names. Widixo connects to a server when you select it or the assistant needs it for your request. Prior use does not authorize new external actions or charges. Their arguments go to the server and results can go to Codex. Tools may take external actions or incur charges. Chat records a short activity summary. Changes to a tool's schema, description or annotations require a new review. This integration supports MCP tools, including text and image results. When you ask for generated media, Assistant can use **import_url** to bring a direct HTTPS result into Media. Widixo keeps signed query strings on the host and gives the assistant a temporary reference for that edit. Each message accepts 24 mentions, including up to five skills and four servers, with up to 48 approved tools combined.
+Use `@your-server` to choose a server directly. Assistant can also discover enabled skills and approved MCP tools, and reuse relevant selections in follow-ups. Tell Assistant when you want to change or stop using a tool. Codex receives a directory of enabled skills, servers and approved tool names. Widixo connects to a server when you select it or the assistant needs it for your request. Prior use does not authorize new external actions or charges. Their arguments go to the server and results can go to Codex. Tools may take external actions or incur charges. Chat records a short activity summary. Changes to a tool's schema, description or annotations require a new review. This integration supports MCP tools, including text and image results. When you ask for generated media, Assistant can use **import_url** to bring a direct HTTPS result into Media. Widixo keeps signed query strings on the host and gives the assistant a temporary reference for that edit. Each message accepts 24 mentions, including up to five skills and four servers, with up to 48 approved tools combined.
+
+Android and the web companion manage the active desktop profile’s skills and MCP servers. Approve package installs, connections, reconnects and tool grants on the desktop, even under **Full access**. Review the program, arguments and environment variable names before starting a local server. Complete any OAuth sign-in in the desktop browser. Paired devices can supply credentials and replace custom headers, but cannot retrieve saved credentials, program settings or private endpoint paths. The settings list and assistant menus refresh on both screens when the library changes.
 
 ## Creative templates and production
 
@@ -136,12 +148,24 @@ Back up the private update key in `%USERPROFILE%\.cutline\signing\updates.pem` a
 Use Widixo in a browser on another computer, tablet or phone. The Windows desktop hosts the editor on your network and does the processing. Keep it running while editing. Both companions share your active project. Only one companion can be connected at a time.
 
 1. In **Settings → Companion devices** on Windows, choose the adapter on your trusted private network. Click **Start host**, then **Start web app**. The browser uses HTTPS on port 49462. The Android app keeps its own connection on port 49461. Keep both ports off the public internet. The loopback address works on this computer only.
-2. Choose **Save certificate** and transfer the public `.cer` file privately to the device. Open **How to trust it**. Check the SHA-256 fingerprint against the desktop before trusting it. A trusted root affects the device's security. If you cannot verify the file, or if a browser warning remains, stop and check the address and certificate.
+2. For the local web address, choose **Save certificate** and transfer the public `.cer` file privately to the device. Open **How to trust it**. Check the SHA-256 fingerprint against the desktop before trusting it. A trusted root affects the device's security. If you cannot verify the file, or if a browser warning remains, stop and check the address and certificate. For a configured proxy, follow [External hosts](#external-hosts).
 3. Scan the QR code or open the full web address. The QR code contains only the address. Choose **Install Widixo** for [browser-specific installation options](https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Guides/Making_PWAs_installable) or continue in the browser. If installing, open the installed app before pairing. A browser tab and an installed app can have separate sessions.
 4. Enter a device name and choose **Connect**. Match the full code on both screens and approve it within 90 seconds on the desktop. **Allow once** lasts for this session. **Trust and connect** lets this browser return while the host is running. Only approve a device you trust with your media, edits and linked Codex account.
 5. Use **Library → Import** to copy media to the host. Use **Export → Save to device → Download** for a finished file. The browser loads the current editor from the host when you reopen it. Only the offline notice and its icon are stored by the service worker. Editing needs a connection.
 
 The web editor keeps the page steady during pinches, double taps and typing. Use **Zoom in**, **Zoom out** and **Fit timeline** to change the timeline scale. Browser keyboard zoom shortcuts still work. After a desktop update, reopen the web app or reload its tab.
+
+### External hosts
+
+Android accepts a DNS name, IPv4 address or bracketed IPv6 address with an optional port. Use a trusted network route or TCP passthrough to the Android listener on port 49461. The phone pins the exact desktop TLS certificate. Terminating TLS at a proxy breaks pairing. Match the full code before granting access. After a certificate change, verify the new host and pair again.
+
+For the PWA, use a dedicated HTTPS origin such as `https://studio.example.org`. The origin cannot include a path, query or credentials.
+
+1. Set `WIDIXO_COMPANION_WEB_ORIGIN` in the environment or the file selected by `WIDIXO_ENV_FILE` before starting Widixo. Start the host and web app in **Settings → Companion devices**.
+2. On your trusted reverse proxy, terminate browser TLS with a valid certificate for the external origin. Forward the entire site to the **Local address** over HTTPS. Verify the upstream certificate against the selected IP with the certificate from **Save certificate**. The proxy can read the session and media. Keep it private and disable credential and request-body logging.
+3. Preserve the browser's exact `Host` and `Origin` headers, including any nondefault port. For the example, the host is `studio.example.org` and the origin is `https://studio.example.org`. Forwarded headers alone do not establish the origin. Pass through cookies and the `X-Cutline` header, and leave media, uploads, events and commands uncached.
+
+The setting adds the external link and QR code to **Companion devices**. It creates no listener, tunnel or forwarding rule. Select **Local address** to access the original link and certificate. Pair separately at each origin.
 
 ### Local certificate setup
 

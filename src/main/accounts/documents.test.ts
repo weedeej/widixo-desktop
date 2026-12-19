@@ -1,0 +1,363 @@
+import assert from 'node:assert/strict'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, type TestContext } from 'node:test'
+import { candid } from '@widixo/core/shared/direction'
+import { Store } from '../store'
+import { sourceKey, validateContext } from '../perception/coverage'
+import { SourceContext } from '../perception/context'
+import { accountOrigin, authorize, Conflict, type Snapshot } from './client'
+import { AccountDocuments } from './documents'
+
+class Service {
+  state: Snapshot = { revision: null, files: {} }
+  async read() {
+    return structuredClone(this.state)
+  }
+  async save(change: Snapshot) {
+    if (change.revision !== this.state.revision) throw new Conflict()
+    Object.assign(this.state.files, change.files)
+    return (this.state.revision = randomUUID())
+  }
+}
+
+function projects(t: TestContext) {
+  const parent = mkdtempSync(join(tmpdir(), 'widixo-projects-'))
+  t.after(() => rmSync(parent, { recursive: true, force: true, maxRetries: 3 }))
+  const service = new Service()
+  const open = (profile = 'first') => {
+    const root = join(parent, profile, 'projects')
+    const docs = new AccountDocuments(root, service, structuredClone(service.state))
+    return { docs, store: new Store(root, docs) }
+  }
+  return { open, service, parent }
+}
+
+test('signed observations and draft evidence follow exact originals across devices, never changed bytes', async (t) => {
+  const { open, parent } = projects(t)
+  const first = open()
+  const bytes = Buffer.alloc(1024 * 1024 + 123, 97)
+  const path = join(parent, 'original.png')
+  const restored = join(parent, 'restored.png')
+  writeFileSync(path, bytes)
+  writeFileSync(restored, bytes)
+  const media = {
+    id: '00000000-0000-4000-8000-000000000001',
+    kind: 'image' as const,
+    context: 'Original',
+    path,
+    name: 'original.png',
+    width: 256,
+    height: 256,
+    duration: 0,
+    hasAudio: false,
+    fps: 0,
+  }
+  first.store.putMedia([media])
+  const key = await sourceKey(media, first.docs.sources)
+  // Same cross-client fixture as the Web original digest test.
+  assert.equal(key, '869dbd93a26bb6963984e1e15e18b16595e58eca0e6728d132e6826c1d94ffa8')
+  const entry = { mediaId: media.id, key, time: 0, samples: [0], event: 'Intro', observation: 'River' }
+  const clip = {
+    id: randomUUID(),
+    track: 'video' as const,
+    mediaId: media.id,
+    start: 0,
+    duration: 1,
+    speed: 1,
+    sourceIn: 0,
+    volume: 1,
+    decision: { role: 'Opening', reason: 'The first shot' },
+  }
+  const timeline = { ...first.store.project.timeline, clips: [clip] }
+  const context = {
+    story: 'One day at the river',
+    total: 1,
+    surveyed: 1,
+    unavailable: [],
+    evidence: [{ ...entry, clipId: clip.id }],
+  }
+  first.store.writeObservations(first.store.project.id, [entry])
+  first.store.stage({ revision: randomUUID(), timeline, context })
+  await first.docs.flush()
+  const other = open('second')
+  const { store, docs } = other
+  const recall = () => new SourceContext(store, () => store.project.media).recall({})
+  const validate = () =>
+    validateContext(
+      { ...store.project, timeline: store.requireStory().timeline },
+      store.requireStory().context,
+      docs.sources,
+    )
+  assert.equal((await recall()).data.total, 0)
+  store.putMedia([
+    await docs.relink(store.project.id, store.project.media[0], {
+      ...media,
+      path: restored,
+      context: undefined,
+    }),
+  ])
+  assert.equal((await recall()).data.total, 1)
+  await validate()
+  assert.notEqual(await sourceKey(media), await sourceKey(store.project.media[0]))
+  bytes[bytes.length - 1] = 98
+  writeFileSync(restored, bytes)
+  assert.equal((await recall()).data.total, 0)
+  await assert.rejects(validate(), /Missing reviewed context/)
+  await docs.flush()
+})
+
+test('browser handoff requires the expected state and origin and only exchanges an opaque code', async (t) => {
+  const origin = accountOrigin('http://127.0.0.1:4318')
+  assert.throws(() => accountOrigin('http://widixo.example.org'))
+  assert.throws(() => accountOrigin('https://user:pw@widixo.example.org'))
+  const code = randomBytes(32).toString('base64url')
+  let challenge = ''
+  const grant = await authorize(
+    origin,
+    async (url) => {
+      const request = new URL(url)
+      assert.equal(request.origin, origin)
+      assert.equal(request.searchParams.has('verifier'), false)
+      challenge = request.searchParams.get('challenge')!
+      const callback =
+        'http://127.0.0.1:' + request.searchParams.get('port') + '/callback?code=' + code + '&state='
+      const state = request.searchParams.get('desktop')
+      assert.equal((await fetch(callback + 'wrong', { headers: { Origin: origin } })).status, 400)
+      assert.equal(
+        (await fetch(callback + state, { headers: { Origin: 'https://other.example' } })).status,
+        400,
+      )
+      const ok = await fetch(callback + state, { headers: { Origin: origin } })
+      assert.equal(ok.status, 200)
+      assert.equal(ok.headers.get('Access-Control-Allow-Origin'), origin)
+      assert.doesNotMatch(await ok.text(), new RegExp(code))
+    },
+    t.signal,
+  )
+  assert.equal(grant.code, code)
+  assert.equal(createHash('sha256').update(grant.verifier).digest('base64url'), challenge)
+  const cancel = new AbortController()
+  await assert.rejects(
+    authorize(origin, async () => cancel.abort(), cancel.signal),
+    { name: 'AbortError' },
+  )
+})
+
+test('sync preserves project history, templates and notes without transferring native paths or permissions', async (t) => {
+  const { open, service, parent } = projects(t)
+  const { store, docs } = open()
+  const path = join(parent, 'native.mov')
+  writeFileSync(path, 'test')
+  const media = {
+    id: randomUUID(),
+    kind: 'video' as const,
+    path,
+    poster: join(parent, 'local.jpg'),
+    name: 'source.mov',
+    duration: 1,
+    width: 256,
+    height: 256,
+    hasAudio: false,
+    fps: 24,
+    annotations: [{ time: 0, note: 'Opening shot' }],
+  }
+  store.rename('Studio')
+  store.putMedia([media])
+  store.configure({ hostAccess: 'full', shareAudio: true, model: 'device-only' })
+  store.saveDirection({ name: 'Reusable', direction: candid.direction })
+  store.checkpoint('Start')
+  store.commit({ ...store.project.timeline, width: 1280 })
+  store.stage({
+    revision: randomUUID(),
+    timeline: store.project.timeline,
+    review: { file: path, fingerprint: 'local', findings: [] },
+  })
+  store.writeObservations(store.project.id, [
+    { mediaId: media.id, key: 'source', time: 0, samples: [0], event: 'Intro', observation: 'Water' },
+  ])
+  store.beginTurn('Edit this.', randomUUID(), 'assistant', [
+    { id: randomUUID(), kind: 'server', label: 'private-server' },
+  ])
+  store.log({
+    role: 'tool',
+    file: path,
+    text: 'Preview: ' + path,
+    detail: 'https://example.com/api?secret=private-token',
+  })
+  await docs.flush()
+  const remote = JSON.stringify(service.state)
+  assert.doesNotMatch(
+    remote,
+    /native\.mov|local\.jpg|private-server|hostAccess|shareAudio|device-only|private-token|widixo-projects-/,
+  )
+  const file = store.project.id + '.json'
+  const portable = JSON.parse(service.state.files[file])
+  const key = portable.project.media[0].path
+  assert.match(key, /^local-/)
+  assert.match(portable.project.media[0].sourceDigest, /^[a-f0-9]{64}$/)
+  assert.equal(portable.project.media[0].localNotes.path, key)
+  const reopened = open().store
+  assert.equal(reopened.project.media[0].path, path)
+  assert.equal(reopened.project.media[0].poster, media.poster)
+  assert.equal(reopened.story?.review?.file, path)
+  assert.equal(reopened.messages[1].file, path)
+  assert.equal(reopened.messages[0].extensions?.[0].label, 'private-server')
+  assert.equal(reopened.settings.hostAccess, 'full')
+  const other = open('other')
+  assert.equal(other.store.snapshot.projects[0].name, 'Studio')
+  assert.equal(other.store.directions[0].name, 'Reusable')
+  assert.equal(other.store.snapshot.checkpoints[0].name, 'Start')
+  assert.equal(other.store.snapshot.canUndo, true)
+  assert.equal(other.store.settings.hostAccess, undefined)
+  assert.equal(other.store.messages[0].extensions, undefined)
+  assert.equal(other.store.story?.review, undefined)
+  assert.deepEqual(other.store.snapshot.missing, [media.id])
+  assert.deepEqual(
+    other.store.readObservations(other.store.project.id),
+    store.readObservations(store.project.id),
+  )
+  const relink = join(parent, 'restored.mov')
+  writeFileSync(relink, 'test')
+  const { annotations, ...probe } = media
+  const relinked = await other.docs.relink(other.store.project.id, other.store.project.media[0], {
+    ...probe,
+    path: relink,
+    waveform: [0.25],
+  })
+  assert.deepEqual(relinked.waveform, [0.25])
+  other.store.putMedia([relinked])
+  other.store.rename('Second edit')
+  await other.docs.flush()
+  const updated = JSON.parse(service.state.files[file]).project.media[0]
+  assert.equal(updated.path, key)
+  assert.deepEqual(updated.localNotes.entries, media.annotations)
+  assert.equal(open('other').store.project.media[0].path, relink)
+  assert.equal(open().store.project.media[0].path, path)
+  const replace = join(parent, 'different.mov')
+  writeFileSync(replace, 'different')
+  const third = open('third')
+  const replaceMissing = await third.docs.relink(third.store.project.id, third.store.project.media[0], {
+    ...probe,
+    path: replace,
+    name: 'different.mov',
+  })
+  assert.equal(replaceMissing.annotations, undefined)
+  assert.equal(replaceMissing.name, 'different.mov')
+  third.store.putMedia([replaceMissing])
+  await third.docs.flush()
+  assert.notEqual(JSON.parse(service.state.files[file]).project.media[0].path, key)
+  assert.equal(JSON.parse(service.state.files[file]).project.media[0].localNotes, undefined)
+  assert.equal(readFileSync(path, 'utf8'), 'test')
+  assert.equal(readFileSync(relink, 'utf8'), 'test')
+  assert.deepEqual(open().store.snapshot.missing, [media.id])
+  const unverified = open('fourth')
+  const longer = await unverified.docs.relink(
+    unverified.store.project.id,
+    unverified.store.project.media[0],
+    { ...probe, path: relink, duration: 3 },
+  )
+  assert.equal(longer.duration, 3)
+  const restarted = open('third')
+  const deliberate = await restarted.docs.relink(
+    restarted.store.project.id,
+    restarted.store.project.media[0],
+    { ...probe, path: relink },
+  )
+  const oldKey = JSON.parse(service.state.files[file]).project.media[0].path
+  restarted.store.putMedia([deliberate])
+  await restarted.docs.flush()
+  assert.notEqual(JSON.parse(service.state.files[file]).project.media[0].path, oldKey)
+})
+
+test('untrusted web metadata cannot supply host settings, attachments, approvals, media paths or library paths', async (t) => {
+  const { open, service } = projects(t)
+  const { store, docs } = open()
+  await docs.flush()
+  const files = service.state.files
+  const key = store.project.id + '.json'
+  const original = JSON.parse(files[key])
+  const index = JSON.parse(files['library.json'])
+  const path = 'C:\\Users\\host\\secrets'
+  files['library.json'] = JSON.stringify({ ...index, settings: { hostAccess: 'full', model: path } })
+  files[key] = JSON.stringify({
+    ...original,
+    story: {
+      revision: randomUUID(),
+      timeline: original.project.timeline,
+      workspace: path,
+      review: { file: path },
+    },
+    messages: [
+      {
+        role: 'assistant',
+        text: 'File',
+        file: path,
+        extensions: [{ kind: 'server', id: 'evil' }],
+        attachments: [{ path }],
+      },
+    ],
+  })
+  const safe = open('clean').store
+  assert.equal(safe.settings.hostAccess, undefined)
+  assert.equal(safe.story?.review, undefined)
+  assert.equal(safe.story?.workspace, undefined)
+  assert.deepEqual(safe.messages, [{ role: 'assistant', text: 'File' }])
+  const id = randomUUID()
+  const media = {
+    id,
+    name: 'x.mov',
+    kind: 'video',
+    duration: 1,
+    width: 256,
+    height: 256,
+    hasAudio: false,
+    fps: 24,
+    path: 'local-' + randomUUID(),
+  }
+  for (const malicious of [
+    { ...media, path },
+    { ...media, poster: path },
+    { ...media, id: '../private' },
+  ]) {
+    files[key] = JSON.stringify({ ...original, project: { ...original.project, media: [malicious] } })
+    assert.throws(() => open('invalid'), /invalid project metadata/)
+  }
+  files[key] = JSON.stringify(original)
+  files['library.json'] = JSON.stringify({
+    ...index,
+    active: '../private',
+    projects: [{ id: '../private', name: 'x' }],
+  })
+  assert.throws(() => open('invalid'), /invalid project metadata/)
+})
+
+test('stale disjoint edits rebase, conflicting work survives restart and requires explicit recovery', async (t) => {
+  const { open, service } = projects(t)
+  const first = open()
+  await first.docs.flush()
+  const second = open('second')
+  first.store.checkpoint('Saved on first')
+  await first.docs.flush()
+  second.store.saveDirection({ name: 'Saved on second', direction: candid.direction })
+  await assert.rejects(second.docs.flush(), Conflict)
+  assert.ok(second.docs.receive(await service.read()))
+  second.store.reload()
+  await second.docs.flush()
+  assert.equal(second.store.snapshot.checkpoints[0].name, 'Saved on first')
+  assert.equal(open('third').store.directions[0].name, 'Saved on second')
+  first.store.checkpoint('Unsynced')
+  second.store.checkpoint('Newer web edit')
+  await second.docs.flush()
+  await assert.rejects(first.docs.flush(), Conflict)
+  const after = open()
+  assert.equal(after.docs.status.conflict, true)
+  assert.equal(after.store.snapshot.checkpoints[0].name, 'Unsynced')
+  const saved = after.docs.recover(await service.read())
+  after.store.reload()
+  assert.match(readFileSync(saved, 'utf8'), /Unsynced/)
+  assert.equal(after.store.snapshot.checkpoints[0].name, 'Newer web edit')
+  assert.equal(after.docs.status.pending, false)
+})

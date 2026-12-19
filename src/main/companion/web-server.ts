@@ -88,6 +88,15 @@ type API = (
   access: BrowserAccess,
 ) => Promise<void>
 
+function proxyOrigin() {
+  const value = process.env.WIDIXO_COMPANION_WEB_ORIGIN?.trim()
+  if (!value) return
+  const url = URL.parse(value)
+  if (!url || !/^https:\/\/[^\/\\?#@\s]+\/?$/i.test(value) || url.pathname !== '/')
+    throw new Error('Set WIDIXO_COMPANION_WEB_ORIGIN to one HTTPS origin without a path.')
+  return url.href
+}
+
 // Android continues to use its pinned TLS identity and bearer-only endpoint.
 // A separate listener prevents a browser from accepting a native credential.
 export class WebServer {
@@ -97,6 +106,7 @@ export class WebServer {
   status?: NonNullable<CompanionStatus['web']>
 
   async start(ip: string, port: number, directory: string, api: API, failed: () => void) {
+    const externalUrl = proxyOrigin()
     const identity = await webIdentity(ip, directory)
     if (this.stopped) throw new Error('Web app stopped.')
     const leaf = new X509Certificate(identity.cert).raw
@@ -131,6 +141,7 @@ export class WebServer {
     this.identity = identity
     this.status = {
       url: 'https://' + ip + ':' + bound.port + '/',
+      externalUrl,
       fingerprint: identity.fingerprint,
       expires: identity.expires,
       persisted: identity.persisted,
@@ -160,7 +171,11 @@ export class WebServer {
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
     res.setHeader('Referrer-Policy', 'same-origin')
     res.setHeader('X-Frame-Options', 'DENY')
-    const base = this.status && new URL(this.status.url)
+    // A trusted reverse proxy must retain the exact Host and Origin. Never
+    // derive an allowed origin from Forwarded or X-Forwarded-* headers.
+    const local = this.status && new URL(this.status.url)
+    const external = this.status?.externalUrl && new URL(this.status.externalUrl)
+    const base = external && req.headers.host === external.host ? external : local
     const raw = req.url ?? ''
     if (
       !base ||
@@ -193,7 +208,7 @@ export class WebServer {
       return refuse(res, 403, 'Open the editor on this desktop host.')
     // Bind browser credentials to this port and separate their token space
     // from the native bearer API. The raw secret never enters page JavaScript.
-    const name = '__Host-cutline-' + base.port
+    const name = '__Host-cutline-' + (base.port || '443')
     const cookies = req.headers.cookie?.split(';').map((v) => v.trim()) ?? []
     const existing = cookies.find((v) => v.startsWith(name + '='))?.slice(name.length + 1)
     const secret = path === '/pair' ? randomBytes(32).toString('hex') : existing
@@ -207,7 +222,13 @@ export class WebServer {
     return api(req, res, leaf, {
       // Native bearer credentials must be exactly 64 hex digits. Even the
       // derived browser identity cannot be presented to the Android listener.
-      token: prefix + createHash('sha256').update(leaf).update(secret, 'ascii').digest('hex'),
+      token:
+        prefix +
+        createHash('sha256')
+          .update(leaf)
+          .update(base.origin === local?.origin ? '' : base.origin)
+          .update(secret, 'ascii')
+          .digest('hex'),
       cookie(state) {
         const age = state === 'remember' ? '; Max-Age=31536000' : state === 'clear' ? '; Max-Age=0' : ''
         res.setHeader(
