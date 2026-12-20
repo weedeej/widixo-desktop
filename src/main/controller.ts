@@ -644,7 +644,7 @@ export class Controller {
         const turn = new Tools(store, undefined, true)
         const options = turnOptions(this.catalog, store.settings)
         const prompt =
-          'Suggest a creative template from my current cut. Inspect the approved sequence, scene reasons, framing, musical timing and observed edits. Call set_direction exactly once with all nine fields, using conditional rules and fallbacks suitable for unrelated footage. Omit all names, places, source details, quoted text, dialogue, lyrics and timecodes. Leave choices open when the evidence is weak. This is a read-only suggestion for my review. Do not claim it was saved.'
+          'Suggest a creative template from my current cut. Inspect the approved sequence, scene reasons, framing, musical timing and observed edits. Call set_direction exactly once with all nine fields, using conditional rules and fallbacks suitable for unrelated footage. Source names, links, identifiers and timecodes are allowed in template names and guidance. Keep personal details, project notes and quotations separate. Leave choices open when the evidence is weak. This is a read-only suggestion for my review. Do not claim it was saved.'
         await this.job('Reading editorial decisions', (signal) =>
           assist(turn, prompt, signal, this.emit, { ...options, provider: this.catalog }),
         )

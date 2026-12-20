@@ -2,7 +2,7 @@
 
 Work here on the Electron host, assistant integration, local production, media tools, paired-device server and signed desktop releases. Standard renders run directly on the host. Keep desktop approval for generated scripts, dependency installs and custom compositions. Keep the verified first-use downloader out of the repository and installer.
 
-Use the sibling widixo-core checkout for shared editing logic and UI. The paired client and PWA are in widixo-companion. Refresh installed copies with npm ci when a sibling dependency changes. Use the shared timeline commands and source evidence when editing. Keep source context out of reusable templates.
+Use the sibling widixo-core checkout for shared editing logic and UI. The paired client and PWA are in widixo-companion. Refresh installed copies with npm ci when a sibling dependency changes. Use the shared timeline commands and source evidence when editing. Source names, links, identifiers and timecodes are allowed in template names and guidance. Keep personal details, project notes and quotations separate.
 
 Run npm start for development. Keep signing keys, local models and built releases outside Git. Preserve existing user profiles, update signatures and device pairing compatibility.
 

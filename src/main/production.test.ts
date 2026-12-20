@@ -127,10 +127,10 @@ test('the editor agent saves only reusable decisions and can show its target or 
   const tools = new Tools(store)
   tools.startAgent()
   const call = (tool: string, args = {}) => tools.execute({ tool, args }, t.signal)
-  const name = 'Candid moments'
+  const name = `${photo.name} ${photo.id} 00:12 https://example.org/clip`
   await assert.rejects(call('save_template', { name, media: [photo] }))
-  for (const value of [photo.name, photo.context, photo.id, dialogue, moment.reason])
-    await assert.rejects(call('save_template', { name: value }), /Remove source/)
+  for (const value of [photo.context, dialogue, moment.reason])
+    await assert.rejects(call('save_template', { name: value }), /Remove copied/)
   const result = await call('save_template', { name })
   const saved = new Store(root).directions.find((d) => d.name === name)!
   assert.deepEqual(saved, { name, version: 1, id: saved.id, direction: candid.direction })
@@ -208,7 +208,7 @@ test('ordered library append uses one atomic undo and preserves selection order 
   assert.deepEqual(store.project.timeline, after)
 })
 
-test('creative rules alone cross project boundaries and the editor must review template revisions', async (t) => {
+test('creative rules with source references cross project boundaries and the editor must review template revisions', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'cl-direction-'))
   t.after(() => rm(root, { force: true, recursive: true }))
   const store = new Store(root)
@@ -216,11 +216,8 @@ test('creative rules alone cross project boundaries and the editor must review t
   const first = storyboard(store.project, { shots: [moment] }, candid)
   store.commit(first.timeline)
   const direction = captureDirection(store.project.timeline)
+  direction.story = `Match ${photo.name} (${photo.id}) at 01:02:03 from https://example.org/source`
   const id = store.saveDirection({ name: 'Candid story', direction })
-  assert.throws(
-    () => store.saveDirection({ name: 'Copy', direction: { ...direction, story: photo.name } }),
-    /source names/,
-  )
   store.create('Second')
   assert.equal(store.story, undefined)
   const saved = store.directions.find((t) => t.id === id)!
@@ -233,7 +230,7 @@ test('creative rules alone cross project boundaries and the editor must review t
   )
   assert.doesNotMatch(
     await readFile(join(root, 'library.json'), 'utf8'),
-    /private-photo|portrait-183|doorway|Private note/,
+    /doorway|Private note/,
   )
 })
 
@@ -306,8 +303,9 @@ test('extracting rules is read only and requires all fields before a suggestion 
   const before = store.snapshot
   await assert.rejects(turn.execute({ tool: 'clear_track', args: { track: 'video' } }, t.signal))
   await assert.rejects(turn.execute({ tool: 'set_direction', args: { story: 'Intro' } }, t.signal))
-  await turn.execute({ tool: 'set_direction', args: candid.direction }, t.signal)
-  assert.deepEqual(turn.suggestion, candid.direction)
+  const direction = { ...candid.direction, opening: 'Use file:///D:/intro.mov at 00:04' }
+  await turn.execute({ tool: 'set_direction', args: direction }, t.signal)
+  assert.deepEqual(turn.suggestion, direction)
   assert.deepEqual(store.snapshot, before)
 })
 
