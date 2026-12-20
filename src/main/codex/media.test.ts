@@ -63,7 +63,7 @@ const finish = (text) => {
  send({method:'turn/completed',params:{threadId:'edit',turn:{status:'completed'}}})
 }
 const range = {mediaId:'clip',sourceIn:0,duration:0.5}
-let audioTool
+let audioTool, views = 0
 require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
   const {id, method, params, result}=JSON.parse(line)
   const reply=result=>send({id,result})
@@ -93,13 +93,15 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     }
     if(params.tool==='video_understanding.video_view'){
       audit('view')
-      if(params.arguments.source_ref!=='sediment://file_test'||params.arguments.end!==0.5) audit('leak')
+      if(params.arguments.source_ref!=='sediment://file_test'||![0.5,1].includes(params.arguments.end)) audit('leak')
+      if(fs.existsSync('partial') && ++views===3)return reply({content:[]})
       if(fs.existsSync('offline'))return reply({isError:true,content:[{type:'text',text:'private error'}]})
       return reply({content:[{type:'image',mimeType:'image/png',data:'dGVzdA=='},{type:'audio',mimeType:'audio/wav',data:'dGVzdA=='}]})
     }
   }
   if(method==='turn/start'){
     if(!editor)audit('leak')
+    if(params.input.some(p=>p.url?.startsWith('data:image/png;')))audit('native overview')
     reply({turn:{id:'turn'}})
     return ask('ranges','inspect_ranges',{ranges:[range,range]})
   }
@@ -119,7 +121,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 })
 `
 
-test('Codex opt-ins gate uploads and sound, retain inspected sheets and label actual fallback', async (t) => {
+test('Codex opt-ins gate uploads and sound, prefer native video and label actual fallback', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'widixo-codex-media-'))
   const prior = process.env.CUTLINE_CODEX
   t.after(async () => {
@@ -176,7 +178,7 @@ test('Codex opt-ins gate uploads and sound, retain inspected sheets and label ac
     )
     const report = await readFile(audit, 'utf8')
     assert.doesNotMatch(report, /leak/)
-    assert.match(report, /"frames":true/)
+    assert.match(report, /"(frames|plugin)":true/)
     assert.equal(store.messages.at(-1)?.text, 'Done')
     assert.doesNotMatch(JSON.stringify(store.messages), /sediment:|private error|data:audio/)
     const action = store.messages.at(-2)!
@@ -195,10 +197,18 @@ test('Codex opt-ins gate uploads and sound, retain inspected sheets and label ac
   assert.equal(plugin.action, 'Analyzing clip.mp4 via native')
   assert.equal(plugin.report.match(/upload/g)?.length, 1)
   assert.match(plugin.report, /"plugin":true/)
+  assert.match(plugin.report, /native overview/)
+  assert.doesNotMatch(plugin.report, /"frames":true/)
   assert.doesNotMatch(plugin.report, /"audio":true/)
+  await writeFile(join(cwd, 'partial'), '')
+  const mixed = await runTurn(false, true)
+  assert.match(mixed.report, /"frames":true/)
+  assert.match(mixed.report, /"plugin":true/)
+  await rm(join(cwd, 'partial'))
   await writeFile(join(cwd, 'offline'), '')
   const fallback = await runTurn(false, true)
   assert.equal(fallback.action, 'Analyzing clip.mp4 via media processing')
   assert.match(fallback.report, /view/)
+  assert.match(fallback.report, /"frames":true/)
   assert.doesNotMatch(fallback.report, /"audio":true|"plugin":true/)
 })

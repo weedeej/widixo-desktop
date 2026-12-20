@@ -1,3 +1,4 @@
+import { inspectTimes } from '@widixo/core/shared/perception/times'
 import { isAbsolute } from 'node:path'
 import { z } from 'zod'
 import type { Preferences, Provider } from '@widixo/core/shared/bridge'
@@ -5,7 +6,7 @@ import { mediaStrategy, type ModelCapabilities } from '@widixo/core/shared/capab
 import { toolDefinitions } from '@widixo/core/shared/editor-tools'
 import type { Media } from '@widixo/core/shared/model'
 import { contextTools } from '@widixo/core/shared/perception/context'
-import { sourceKey } from '../perception/coverage'
+import { rangeTimes, sourceKey } from '../perception/coverage'
 import { run } from '../process'
 import { CodexClient } from './client'
 
@@ -117,7 +118,7 @@ class VideoReader {
     })
     if (await client.videoAvailable(thread.id)) return thread.id as string
   }
-  async read(media: Media, range: Range, audio: boolean): Promise<Part[]> {
+  async read(media: Media, range: Range, audio: boolean, fps?: number): Promise<Part[]> {
     this.signal.throwIfAborted()
     const threadId = await (this.session ??= this.open())
     if (!threadId || !this.client) return []
@@ -136,6 +137,7 @@ class VideoReader {
       source_ref,
       start: range.sourceIn,
       end: Math.min(media.duration, range.sourceIn + range.duration),
+      fps,
       modalities: audio ? ['frames', 'audio'] : ['frames'],
     })
     if (result?.isError || !Array.isArray(result?.content)) return []
@@ -168,7 +170,7 @@ export class CodexMedia {
     provider: Provider | undefined,
     configured: string | undefined,
     private signal: AbortSignal,
-    extractOnly = false,
+    private extractOnly = false,
   ) {
     const model = (this.model = settings.model || configured || provider?.defaultModel || '')
     this.caps = provider?.capabilities?.[model]
@@ -190,7 +192,7 @@ export class CodexMedia {
         !extractOnly &&
         settings.shareVideo &&
         this.caps?.codexVideoUnderstanding === 'supported' &&
-        'Use inspect_ranges to inspect video. Supplemental frames and audio may cover only part of a range. Ground record_context in the labeled local sample times.',
+        'Use inspect_ranges to inspect video. Native overviews and ranges are visual context only. For exact editing evidence use inspect_frames at the suggested source times before record_context. Only use displayed sample times.',
     ]
       .filter(Boolean)
       .join('\n')
@@ -208,50 +210,80 @@ export class CodexMedia {
     const media = get(range.mediaId)
     return { range, audioUrl: await audioSample(media, range, this.signal) }
   }
-  // Normal range inspection always returns independently verified local sheets.
-  // Additional audio and video are optional and confer no extra sample credit.
-  async supplement(
-    args: unknown,
-    get: (mediaId: string) => Media,
-    onNative: () => void,
-  ): Promise<Part[]> {
-    const { ranges } = contextTools.inspect_ranges.schema.parse(args)
-    const parts: Part[] = []
-    for (const range of ranges) {
+  canRead(media: Media) {
+    return (
+      !this.extractOnly &&
+      this.vision &&
+      this.settings.shareVideo === true &&
+      this.caps?.codexVideoUnderstanding === 'supported' &&
+      media.kind === 'video' &&
+      media.duration > 0 &&
+      isAbsolute(media.path) &&
+      /\.(?:mp4|webm)$/i.test(media.path)
+    )
+  }
+
+  async video(media: Media, range: Range, overview = false) {
+    if (!this.canRead(media)) return []
+    this.signal.throwIfAborted()
+    try {
+      const parts = await this.reader.read(
+        media,
+        range,
+        !overview && this.audio && media.hasAudio,
+        overview ? inspectTimes(media).length / media.duration : undefined,
+      )
       this.signal.throwIfAborted()
-      const media = get(range.mediaId)
-      const strategy = mediaStrategy(this.caps, 'video', {
-        vision: this.vision,
-        audio: this.audio && media.hasAudio,
-        video:
-          this.settings.shareVideo === true &&
-          media.kind === 'video' &&
-          isAbsolute(media.path) &&
-          /\.(?:mp4|webm)$/i.test(media.path),
-      })
-      let extra: Part[] = []
-      if (strategy === 'codex_video' || strategy === 'frames_audio') onNative()
-      if (strategy === 'codex_video') {
-        try {
-          extra = await this.reader.read(media, range, media.hasAudio && this.audio)
-        } catch {
-          this.signal.throwIfAborted()
-        }
-      }
-      if (this.audio && media.hasAudio && !extra.some((part) => part.type === 'inputAudio')) {
-        try {
-          extra.push({ type: 'inputAudio', audioUrl: await audioSample(media, range, this.signal) })
-        } catch {
-          this.signal.throwIfAborted()
-        }
-      }
-      if (extra.length) {
-        parts.push(
-          { type: 'inputText', text: 'Supplemental samples for ' + JSON.stringify(range) },
-          ...extra,
-        )
-      }
+      if (parts.some((part) => part.type === 'inputImage')) return parts
+    } catch {
+      this.signal.throwIfAborted()
     }
-    return parts
+    return []
+  }
+
+  async inspect(
+    args: unknown,
+    get: (id: string) => Media,
+    progress: (native: boolean) => void,
+    local: (range: Range) => Promise<{ data: unknown; images: string[]; delivered?: () => void }>,
+  ) {
+    const { ranges } = contextTools.inspect_ranges.schema.parse(args)
+    const requests = ranges.map((range) => {
+      const media = get(range.mediaId)
+      return { range, media, times: rangeTimes(media, range.sourceIn, range.duration) }
+    })
+    const contentItems: Part[] = []
+    const receipts: (() => void)[] = []
+    for (const { media, range, times } of requests) {
+      this.signal.throwIfAborted()
+      const audio = this.audio && media.hasAudio
+      progress(this.canRead(media) || audio)
+      const parts = await this.video(media, range)
+      const native = parts.length > 0
+      if (native) {
+        contentItems.push({
+          type: 'inputText',
+          text: JSON.stringify({ range, suggestedInspectFrameTimes: times }),
+        })
+      } else {
+        progress(false)
+        const sheet = await local(range)
+        contentItems.push({ type: 'inputText', text: JSON.stringify(sheet.data) })
+        for (const imageUrl of sheet.images) contentItems.push({ type: 'inputImage', imageUrl })
+        if (sheet.delivered) receipts.push(sheet.delivered)
+      }
+      if (audio && !parts.some((p) => p.type === 'inputAudio')) {
+        try {
+          parts.push({ type: 'inputAudio', audioUrl: await audioSample(media, range, this.signal) })
+          progress(true)
+        } catch {
+          this.signal.throwIfAborted()
+        }
+      }
+      contentItems.push(...parts)
+    }
+    this.signal.throwIfAborted()
+    for (const deliver of receipts) deliver()
+    return contentItems
   }
 }

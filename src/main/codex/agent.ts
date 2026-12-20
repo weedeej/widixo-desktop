@@ -240,6 +240,22 @@ export async function assist(
       .sort((a, b) => (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size))
     for (const m of mediaAccess.vision ? visual.slice(0, 5) : []) {
       signal.throwIfAborted()
+      if (mediaAccess.canRead(m)) {
+        emit({ type: 'progress', value: { label: analysisLabel(m.name, 'native') } })
+        const parts = await mediaAccess.video(
+          m,
+          { mediaId: m.id, sourceIn: 0, duration: m.duration },
+          true,
+        )
+        if (parts.length) {
+          const receipt = await tools.context?.generated(m, [])
+          input.push({ type: 'text', text: 'Native overview for ' + m.id })
+          for (const part of parts)
+            if (part.type === 'inputImage') input.push({ type: 'image', url: part.imageUrl })
+          receipt?.delivered()
+          continue
+        }
+      }
       emit({ type: 'progress', value: { label: analysisLabel(m.name, 'media processing') } })
       try {
         const result = await tools.execute({ tool: 'inspect_frames', args: { mediaId: m.id } }, signal)
@@ -330,11 +346,27 @@ export async function assist(
             kind: exporting ? 'export' : undefined,
           },
         })
-      reportProgress()
+      if (tool !== 'inspect_ranges') reportProgress()
       try {
         if (!mediaAccess.canCall(tool))
           throw new Error('This media input is not available in this session.')
         if (!mediaAccess.vision && tool === 'discover_moments') args = { ...args, frames: false }
+        if (tool === 'inspect_ranges' && tools.context) {
+          const contentItems = await mediaAccess.inspect(
+            args,
+            (id) => tools.media(id),
+            (native) => {
+              label = native ? mediaAction(tool, args, sources, 'native')! : analysis!
+              reportProgress()
+            },
+            async (range) => {
+              const sheet = await tools.context!.inspect({ ranges: [range] }, signal)
+              return { ...sheet, images: await Promise.all(sheet.images.map(image)) }
+            },
+          )
+          store.log({ role: 'tool', text: label, detail: compact({ tool, args }) })
+          return { success: true, contentItems }
+        }
         if (tool === 'inspect_audio') {
           const { range, audioUrl } = await mediaAccess.listen(args, (id) => tools.media(id))
           store.log({ role: 'tool', text: label, detail: compact({ tool, args: range }) })
@@ -418,24 +450,6 @@ export async function assist(
         const contentItems: unknown[] = [{ type: 'inputText', text: results.format(result.data) }]
         for (const file of mediaAccess.vision ? (result.images ?? []) : [])
           contentItems.push({ type: 'inputImage', imageUrl: await image(file) })
-        if (tool === 'inspect_ranges') {
-          const native = mediaAction(tool, args, sources, 'native')!
-          const extra = await mediaAccess.supplement(
-            args,
-            (id) => tools.media(id),
-            () => {
-              if (label !== native) {
-                label = native
-                reportProgress()
-              }
-            },
-          )
-          if (!extra.length && label === native) {
-            label = analysis!
-            reportProgress()
-          }
-          contentItems.push(...extra)
-        }
         if (mediaAccess.vision && result.file && !result.images?.length && !exporting) {
           const media = {
             id: result.file,
