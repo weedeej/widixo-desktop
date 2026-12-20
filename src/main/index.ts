@@ -32,6 +32,7 @@ else
     })
 
 async function start() {
+  if (process.platform === 'win32') app.setAppUserModelId(process.execPath)
   Menu.setApplicationMenu(null)
   const env = process.env.WIDIXO_ENV_FILE || join(__dirname, '..', '.env.local')
   if (existsSync(env)) {

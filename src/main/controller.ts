@@ -1,4 +1,5 @@
-import { dialog, shell, type BrowserWindow } from 'electron'
+import { dialog, Notification, shell, type BrowserWindow } from 'electron'
+import { AssistantNotifications } from '@widixo/core/shared/assistant-status'
 import { existsSync } from 'node:fs'
 import { readdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
@@ -59,8 +60,30 @@ export class Controller {
   readonly extensions: Extensions
   readonly companion: CompanionHost
   private task?: AbortController
+  private notification?: Notification
+  private notifications = new AssistantNotifications((event) => {
+    if (this.disposed) return
+    this.companion.publish(event)
+    try {
+      this.notification?.close()
+      if (!event.value || !Notification?.isSupported()) return
+      const { status, project } = event.value
+      const notice = new Notification({ title: status + ': ' + project })
+      notice.on('click', () => {
+        if (this.window.isDestroyed()) return
+        if (this.window.isMinimized()) this.window.restore()
+        this.window.show()
+        this.window.focus()
+      })
+      this.notification = notice
+      notice.show()
+    } catch {
+      // OS notification availability must not change the result of an edit.
+    }
+  })
   // Keep code, decision IDs and responses on the trusted desktop window.
   private approvals = new HostApprovals((value) => {
+    this.notifications.observe({ type: 'host_approval', value })
     if (!this.window.isDestroyed())
       this.window.webContents.send('change', { type: 'host_approval', value } satisfies Event)
   })
@@ -103,6 +126,7 @@ export class Controller {
     }
     if (event.type === 'progress' && event.value && this.guidance?.steerId)
       event = { type: 'progress', value: { ...event.value, steerId: this.guidance.steerId } }
+    this.notifications.observe(event)
     this.companion.publish(event)
     if (!this.window.isDestroyed()) this.window.webContents.send('change', event)
   }
@@ -112,6 +136,7 @@ export class Controller {
   }
   dispose() {
     this.disposed = true
+    this.notification?.close()
     this.task?.abort()
     this.companion.dispose()
     for (const monitor of this.monitors.values()) monitor.task.abort()
@@ -644,15 +669,17 @@ export class Controller {
         const turn = new Tools(store, undefined, true)
         const options = turnOptions(this.catalog, store.settings)
         const prompt =
-          'Suggest a creative template from my current cut. Inspect the approved sequence, scene reasons, framing, musical timing and observed edits. Call set_direction exactly once with all nine fields, using conditional rules and fallbacks suitable for unrelated footage. Source names, links, identifiers and timecodes are allowed in template names and guidance. Keep personal details, project notes and quotations separate. Leave choices open when the evidence is weak. This is a read-only suggestion for my review. Do not claim it was saved.'
-        await this.job('Reading editorial decisions', (signal) =>
-          assist(turn, prompt, signal, this.emit, { ...options, provider: this.catalog }),
+          'Suggest a creative template from my current cut. Inspect the approved sequence, scene reasons, framing, musical timing and observed edits. Call set_direction exactly once with all nine fields, using conditional rules and fallbacks suitable for unrelated footage. Keep personal details, project notes and quotations separate. Leave choices open when the evidence is weak. This is a read-only suggestion for my review. Do not claim it was saved.'
+        return this.job('Reading editorial decisions', (signal) =>
+          this.notifications.run(project.name, signal, async () => {
+            await assist(turn, prompt, signal, this.emit, { ...options, provider: this.catalog })
+            if (!turn.suggestion)
+              throw new Error(
+                'Codex did not return a complete suggestion. Your original rules are still editable.',
+              )
+            return turn.suggestion
+          }),
         )
-        if (!turn.suggestion)
-          throw new Error(
-            'Codex did not return a complete suggestion. Your original rules are still editable.',
-          )
-        return turn.suggestion
       }
       case 'assist': {
         const prompt = z.string().trim().min(1).max(16000).parse(a.prompt)
@@ -712,7 +739,11 @@ export class Controller {
             : turn.production.selection
               ? 'empty'
               : 'project'
-          await this.job('Connecting to Codex', (signal) => store.withAgent(target, () => edit(signal)))
+          await this.job('Connecting to Codex', (signal) =>
+            this.notifications.run(project.name, signal, () =>
+              store.withAgent(target, () => edit(signal)),
+            ),
+          )
         } catch (e) {
           store.log({ role: 'error', text: message(e) })
         } finally {
