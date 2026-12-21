@@ -6,6 +6,7 @@ import { Resvg } from '@resvg/resvg-js'
 import { Data, NtExecutable, NtExecutableResource, Resource } from 'resedit'
 import { ensureBrowser } from '@remotion/renderer'
 import { copyDesktop } from './desktop-assets.mjs'
+import { companyName, legalCopyright } from './windows/publisher.mjs'
 
 // The app bundles include their JS dependencies. Media tools are provisioned on-device.
 if (process.platform !== 'win32' || process.arch !== 'x64')
@@ -62,7 +63,13 @@ async function packageDesktop(output, { productName, dist }) {
   for (const info of Resource.VersionInfo.fromEntries(resources.entries)) {
     info.setStringValues(
       { lang: 1033, codepage: 1200 },
-      { FileDescription: productName, ProductName: productName, OriginalFilename: executable },
+      {
+        CompanyName: companyName,
+        LegalCopyright: legalCopyright,
+        FileDescription: productName,
+        ProductName: productName,
+        OriginalFilename: executable,
+      },
     )
     info.setProductVersion(version)
     info.outputToResourceEntries(resources.entries)

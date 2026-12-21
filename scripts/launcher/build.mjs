@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Resvg } from '@resvg/resvg-js'
 import { Data } from 'resedit'
+import { companyName, legalCopyright } from '../windows/publisher.mjs'
 
 /** Compile the stable entry point with Windows' built-in .NET Framework tools. */
 export async function buildLauncher(output, version, publicKey) {
@@ -18,7 +19,9 @@ export async function buildLauncher(output, version, publicKey) {
   const base64 = (jwk) => Buffer.from(jwk, 'base64url').toString('base64')
   const scratch = await mkdtemp(join(tmpdir(), 'cutline-launcher-'))
   try {
-    const svg = await readFile(new URL('../../node_modules/@widixo/core/assets/icon.svg', import.meta.url))
+    const svg = await readFile(
+      new URL('../../node_modules/@widixo/core/assets/icon.svg', import.meta.url),
+    )
     const icon = new Data.IconFile()
     for (const size of [16, 32, 48, 64, 128, 256]) {
       const png = new Resvg(svg, { fitTo: { mode: 'width', value: size } }).render().asPng()
@@ -30,6 +33,8 @@ export async function buildLauncher(output, version, publicKey) {
       `using System.Reflection;
 [assembly: AssemblyTitle("Widixo")]
 [assembly: AssemblyProduct("Widixo")]
+[assembly: AssemblyCompany("${companyName}")]
+[assembly: AssemblyCopyright("${legalCopyright}")]
 [assembly: AssemblyVersion("${version}.0")]
 [assembly: AssemblyFileVersion("${version}.0")]
 static class Release {
@@ -44,6 +49,7 @@ static class Release {
       compiler,
       [
         '/nologo',
+        '/codepage:65001',
         '/target:winexe',
         '/optimize+',
         '/win32icon:Widixo.ico',

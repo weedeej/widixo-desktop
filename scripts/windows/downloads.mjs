@@ -4,6 +4,7 @@ import { copyFile, readFile, readdir, rename, writeFile } from 'node:fs/promises
 import { dirname, join, relative, resolve } from 'node:path'
 import { Resvg } from '@resvg/resvg-js'
 import { Data } from 'resedit'
+import { companyName, legalCopyright } from './publisher.mjs'
 
 // The compiler is a build tool only. The digest is from the upstream release.
 const compilerUrl =
@@ -86,7 +87,14 @@ export async function buildDownloads(stage, version, editions) {
     const setup = `Widixo-${edition}-Setup-${version}.exe`
     const portable = `Widixo-${edition}-Portable-${version}.zip`
     await prepareRemoval(stage, version, productName)
-    const flags = ['/V2', '/DVERSION=' + version, '/DPRODUCT=' + productName, '/DSETUP=' + setup]
+    const flags = [
+      '/V2',
+      '/DVERSION=' + version,
+      '/DPRODUCT=' + productName,
+      '/DSETUP=' + setup,
+      '/DCOMPANY=' + companyName,
+      '/DCOPYRIGHT=' + legalCopyright,
+    ]
     execFileSync(join(compiler, 'makensis.exe'), [...flags, 'setup.nsi'], {
       ...run,
       env: { ...process.env, NSISDIR: compiler },
