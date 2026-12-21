@@ -80,17 +80,21 @@ export async function streamFile(path: string, header?: string | null) {
   }
 }
 
-export async function addDemo(store: Store, folder: string) {
+export async function addDemo(store: Store, folder: string, active = () => true) {
   if (!existsSync(join(folder, 'Summit.mp4'))) return
+  const initial = store.project
   const originals = join(store.root, 'sample')
   await mkdir(originals, { recursive: true })
   const media: Media[] = []
   for (const file of ['Summit.mp4', 'Afterglow.mp4', 'Nightfall.mp4', 'Orbit.m4a']) {
+    if (!active() || initial !== store.project) return
     await copyFile(join(folder, file), join(originals, file))
     const m = await probeMedia(join(originals, file), store.cache)
     if (m.kind === 'audio') m.music = await analyzeMusic(m)
     media.push(m)
   }
+  // A user may import, switch accounts or edit while first-use tools arrive.
+  if (!active() || initial !== store.project || store.messages.length || store.story) return
   const project: Project = {
     ...store.project,
     media,

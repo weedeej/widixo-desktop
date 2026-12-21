@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
+import { mediaTools } from './dependencies/media'
 
 interface RunOptions {
   cwd?: string
@@ -7,6 +8,8 @@ interface RunOptions {
   maxBytes?: number
   /** A Windows CLI launcher may own a downloader, JS runtime and FFmpeg. */
   stopChildren?: boolean
+  /** This child also launches FFmpeg or FFprobe, e.g. yt-dlp or Python. */
+  needsMediaTools?: boolean
   /** Stream stdout instead of buffering it. Chunks may split lines or samples. */
   onData?: (chunk: Buffer) => void
 }
@@ -15,10 +18,18 @@ interface RunOptions {
 export async function run(command: string, args: string[], options: RunOptions = {}): Promise<Buffer> {
   const { cwd, signal, maxBytes = 8 * 1024 * 1024, onData } = options
   signal?.throwIfAborted()
+  const direct = command === 'ffmpeg' || command === 'ffprobe'
+  if (mediaTools && (direct || options.needsMediaTools)) await mediaTools.prepare(signal)
+  const executable = direct ? (mediaTools?.executable(command) ?? command) : command
+  const bin = options.needsMediaTools && mediaTools?.directory
+  signal?.throwIfAborted()
   return new Promise((resolve, reject) => {
     const tree = process.platform === 'win32' && options.stopChildren
-    const child = spawn(command, args, {
+    const child = spawn(executable, args, {
       cwd,
+      env: bin
+        ? { ...process.env, PATH: [process.env.PATH, bin].filter(Boolean).join(delimiter) }
+        : undefined,
       signal: tree ? undefined : signal,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],

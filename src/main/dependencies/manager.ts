@@ -12,7 +12,7 @@ const selection = z.strictObject({
 })
 const settings = 'selected.json'
 
-async function download(file: Release, destination: string, signal: AbortSignal) {
+export async function downloadVerified(file: Release, destination: string, signal: AbortSignal) {
   const response = await fetch(file.url, { signal })
   const length = response.headers.get('content-length')
   if (!response.ok || !response.body || (length !== null && Number(length) !== file.size)) {
@@ -35,12 +35,14 @@ async function download(file: Release, destination: string, signal: AbortSignal)
     await reader.cancel().catch(() => {})
     await output.close()
   }
+  if (!(await verified(destination, file, signal))) throw new Error('Checksum mismatch')
 }
 
 export class Dependencies {
   constructor(
     private readonly dataRoot: string,
     private readonly lookup = release,
+    private readonly cacheRoot = dataRoot,
   ) {}
 
   private folder(name: Dependency) {
@@ -99,18 +101,30 @@ export class Dependencies {
           ' changed or is missing. Choose it again or reset it in Settings → Local processing.',
       )
     }
+    return this.prepare(name, signal)
+  }
+
+  // Setup only provisions the pinned release. A stale user override can
+  // still be corrected in Settings after the application has been installed.
+  async prepare(name: Dependency, signal: AbortSignal) {
+    signal.throwIfAborted()
     const file = this.lookup(name)
-    const folder = join(this.folder(name), file.version)
+    // Setup prepares one verified copy for the OS user. A manually selected
+    // executable stays private to its Widixo account and always takes priority.
+    const folder = join(this.cacheRoot, 'tools', name, file.version)
     const target = join(folder, file.filename)
     if (await verified(target, file, signal)) return target
+    if (this.cacheRoot !== this.dataRoot) {
+      const previous = join(this.folder(name), file.version, file.filename)
+      if (await verified(previous, file, signal)) return previous
+    }
     await mkdir(folder, { recursive: true })
     // Only verified complete files get an executable name. Separate partials
     // let callers cancel without deleting each other's downloads.
     const temp = join(folder, randomUUID() + '.part')
     try {
       const timeout = AbortSignal.any([signal, AbortSignal.timeout(180000)])
-      await download(file, temp, timeout)
-      if (!(await verified(temp, file, timeout))) throw new Error('Checksum mismatch')
+      await downloadVerified(file, temp, timeout)
       timeout.throwIfAborted()
       try {
         await rename(temp, target)

@@ -1,6 +1,6 @@
 {
   "name": "@widixo/desktop",
-  "version": "0.10.17",
+  "version": "0.10.18",
   "description": "Widixo native video editor and companion host",
   "private": true,
   "license": "UNLICENSED",
@@ -21,6 +21,7 @@
     "build": "npm run typecheck && node scripts/build.mjs",
     "start": "node scripts/build.mjs --start",
     "package": "npm run build && node scripts/package.mjs",
+    "downloads": "npm run build && node scripts/package.mjs --downloads",
     "companion": "npm --prefix ../widixo-companion run android && npm run build && node scripts/package.mjs --host"
   },
   "main": "dist/main.cjs",

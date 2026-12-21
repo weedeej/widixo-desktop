@@ -6,6 +6,8 @@ import { Accounts } from './accounts/workspace'
 import { Controller } from './controller'
 import { addDemo, serveMedia } from './media'
 import { desktopHome } from './user-data'
+import { configureMediaTools } from './dependencies/media'
+import { Dependencies } from './dependencies/manager'
 
 app.setName('Widixo')
 const profile = desktopHome(app.getPath('appData'))
@@ -21,7 +23,21 @@ protocol.registerSchemesAsPrivileged([
     privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true },
   },
 ])
-if (!app.requestSingleInstanceLock()) app.quit()
+const tools = configureMediaTools(profile)
+// Setup runs as the installing user, before publishing the staged files.
+// Never open a project, acquire the editor lock or start an account session.
+if (app.isPackaged && tools && process.argv.includes('--prepare-tools')) {
+  void app
+    .whenReady()
+    .then(async () => {
+      await tools.prepare()
+      await new Dependencies(profile).prepare('yt-dlp', AbortSignal.timeout(180000))
+    })
+    .then(
+      () => app.exit(0),
+      () => app.exit(1),
+    )
+} else if (!app.requestSingleInstanceLock()) app.quit()
 else
   void app
     .whenReady()
@@ -85,8 +101,15 @@ async function start() {
   })
   const { store } = accounts.controller
   await accounts.controller.prune().catch(console.warn)
-  if (store.isNew && !store.documents)
-    await addDemo(store, join(__dirname, 'assets', 'demo')).catch(console.warn)
+  if (store.isNew && !store.documents) {
+    const demo = addDemo(
+      store,
+      join(__dirname, 'assets', 'demo'),
+      () => !window.isDestroyed() && accounts.controller.store === store && !accounts.controller.busy,
+    ).catch(console.warn)
+    // A fresh portable copy can open immediately while its tools download.
+    if (!tools?.needsSetup) await demo
+  }
   window.once('ready-to-show', () => window.show())
   await window.loadFile(join(__dirname, 'ui', 'index.html'))
 }

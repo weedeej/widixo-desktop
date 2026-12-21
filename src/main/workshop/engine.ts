@@ -20,6 +20,7 @@ import type { WorkshopStatus } from '@widixo/core/shared/bridge'
 import type { Store } from '../store'
 import type { Media } from '@widixo/core/shared/model'
 import { programs, runHost } from './host'
+import { mediaTools } from '../dependencies/media'
 import type { ConfirmHost } from './approvals'
 
 const version = '4.0.549'
@@ -345,6 +346,7 @@ export class Engine {
   async encode(input: string, options: string[], output: string, signal: AbortSignal) {
     const cwd = await this.folder(signal, 'Import this workspace file?', input)
     const src = await checkedFile(cwd, input)
+    await mediaTools?.prepare(signal)
     const { ffmpeg } = programs()
     if (!ffmpeg) throw new Error('Install FFmpeg on the host.')
     await temporary(this.store, (home) =>

@@ -110,6 +110,7 @@ async function encode(plan: Plan, project: Project, cwd: string, options: Render
   }
   report(0)
   const share = batch ? 0.95 : 0.99
+  let filterOption = '-/filter_complex'
   for (const [index, part] of parts.entries()) {
     signal?.throwIfAborted()
     const { graph, duration, maps } = part
@@ -119,12 +120,12 @@ async function encode(plan: Plan, project: Project, cwd: string, options: Render
     for (const [title, text] of graph.titles) {
       await writeFile(join(cwd, title), text)
     }
-    const args = [
+    const args = () => [
       ...flags,
       ...graph.inputs,
       '-filter_complex_threads',
       '4',
-      '-filter_complex_script',
+      filterOption,
       'filters.txt',
       ...maps,
       ...encoder(part, batch, production),
@@ -132,7 +133,18 @@ async function encode(plan: Plan, project: Project, cwd: string, options: Render
     ]
     const progress = (value: number) =>
       report((share * (part.start - plan.start + value * duration)) / plan.duration)
-    await run('ffmpeg', args, { cwd, signal, onData: progressParser(duration, progress) })
+    const render = () =>
+      run('ffmpeg', args(), { cwd, signal, onData: progressParser(duration, progress) })
+    try {
+      await render()
+    } catch (error) {
+      // FFmpeg 9 removed -filter_complex_script. Older system builds may
+      // predate the generic -/option syntax for loading an argument file.
+      if (!(error instanceof Error && error.message.includes("Unrecognized option '/filter_complex'")))
+        throw error
+      filterOption = '-filter_complex_script'
+      await render()
+    }
     manifest.push(`file ${name}\nduration ${decimal(duration)}\n`)
     progress(1)
   }

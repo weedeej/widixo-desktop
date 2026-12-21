@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { run } from './process'
 import { probeMedia } from './perception'
 import type { Production } from './production'
-import { Dependencies } from './dependencies/manager'
+import { downloader, mediaTools } from './dependencies/media'
 
 const videoId = /^[\w-]{11}$/
 const watchUrl = (id: string) => 'https://www.youtube.com/watch?v=' + id
@@ -124,7 +124,7 @@ function displayText(value: string, limit: number) {
 // separate operations that require an explicit import.
 export async function searchYoutube(raw: unknown, signal: AbortSignal, dataRoot: string) {
   const { query, limit } = youtubeSearchInput.parse(raw)
-  const binary = await new Dependencies(dataRoot).ensure('yt-dlp', signal)
+  const binary = await downloader(dataRoot, signal)
   const output = await run(
     binary,
     [
@@ -261,7 +261,8 @@ export async function importYoutube(
   const args = youtubeArgs(input)
   const { store } = production
   const projectId = store.project.id
-  const binary = await new Dependencies(dirname(store.root)).ensure('yt-dlp', signal)
+  const binary = await downloader(dirname(store.root), signal)
+  await mediaTools?.prepare(signal)
   const dir = join(store.root, 'downloads', projectId)
   await mkdir(dir, { recursive: true })
   const work = await mkdtemp(join(dir, '.transfer-'))
@@ -272,6 +273,7 @@ export async function importYoutube(
     const title = await run(binary, args, {
       cwd: work,
       signal,
+      needsMediaTools: true,
       maxBytes: 65536,
       stopChildren: true,
     }).catch((error: Error) => {

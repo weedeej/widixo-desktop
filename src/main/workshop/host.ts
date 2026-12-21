@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { existsSync, realpathSync } from 'node:fs'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
+import { mediaTools } from '../dependencies/media'
 
 const windows = process.platform === 'win32'
 const paths = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute)
@@ -33,7 +34,7 @@ export function programs() {
     windows ? 'python' : 'python3',
     paths.filter((dir) => !/\\WindowsApps$/i.test(dir)),
   )
-  return { node, npm, bash, python, ffmpeg: binary('ffmpeg') }
+  return { node, npm, bash, python, ffmpeg: mediaTools?.executable('ffmpeg') ?? binary('ffmpeg') }
 }
 
 export interface Execution {
@@ -70,7 +71,7 @@ export async function runHost(command: string, args: string[], options: Executio
     TMP: home,
     TMPDIR: home,
     LANG: 'C.UTF-8',
-    PATH: paths.join(delimiter),
+    PATH: [...paths, mediaTools?.directory].filter(Boolean).join(delimiter),
     PYTHONPATH: join(cwd, '.python'),
     PYTHONDONTWRITEBYTECODE: '1',
     PYTHONUTF8: '1',

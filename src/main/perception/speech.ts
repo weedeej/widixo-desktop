@@ -51,6 +51,9 @@ export async function transcribe(
   if (!media.hasAudio) throw new Error(`${media.name} has no audio track.`)
   const python = process.env.WHISPER_PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
   const model = process.env.WHISPER_MODEL || 'base'
-  const output = await run(python, ['-I', '-c', whisper, media.path, model], { signal })
+  const output = await run(python, ['-I', '-c', whisper, media.path, model], {
+    signal,
+    needsMediaTools: true,
+  })
   return JSON.parse(output.toString())
 }

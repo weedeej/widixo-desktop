@@ -85,3 +85,21 @@ test('an explicit local selection survives restart and must be reselected if upd
   assert.notEqual(await deps.ensure('yt-dlp', t.signal), target)
   assert.equal(fetch.mock.callCount(), 1)
 })
+
+test('Setup prepares a shared offline downloader and keeps account selections separate', async (t) => {
+  const { deps, root } = await fixture(t)
+  const guest = join(root, 'guest.exe')
+  await writeFile(guest, 'guest selection')
+  await deps.select('yt-dlp', guest, t.signal)
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(body))
+  const managed = await deps.prepare('yt-dlp', t.signal)
+  assert.equal(await readFile(managed, 'utf8'), body)
+  fetch.mock.mockImplementation(async () => {
+    throw new Error('network unavailable')
+  })
+  const signedIn = new Dependencies(join(root, 'account'), () => file, root)
+  assert.equal(await signedIn.ensure('yt-dlp', t.signal), managed)
+  assert.equal(await deps.ensure('yt-dlp', t.signal), guest)
+  await deps.select('yt-dlp', undefined, t.signal)
+  assert.equal(await deps.ensure('yt-dlp', t.signal), managed)
+})

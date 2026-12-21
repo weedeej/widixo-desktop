@@ -119,6 +119,9 @@ export async function trackObject(
   const count = Math.ceil(duration * fps)
   const request = JSON.stringify({ time, x, y, width, height, W, H, fps, count })
   const python = process.env.CUTLINE_PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
-  const output = await run(python, ['-I', '-c', tracker, resolve(media.path), request], { signal })
+  const output = await run(python, ['-I', '-c', tracker, resolve(media.path), request], {
+    signal,
+    needsMediaTools: true,
+  })
   return JSON.parse(output.toString())
 }
