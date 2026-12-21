@@ -1,4 +1,5 @@
-import { isAbsolute } from 'node:path'
+import { openAsBlob } from 'node:fs'
+import { extname, isAbsolute } from 'node:path'
 import type { MediaDecoder } from '@widixo/core/assistant/api/analysis'
 import { requestBytes } from '@widixo/core/assistant/api/model-context'
 import type { Media } from '@widixo/core/shared/model'
@@ -11,8 +12,55 @@ function inline(data: Buffer, mime: string, budget: number) {
   return url
 }
 
-// Decode only the timestamps selected by the shared analysis session. Never
-// send an original, embedded metadata, a container remux or a file handle.
+// FFprobe groups MP4 with MOV and WebM with Matroska. Require both a matching
+// container and the expected tracks, including after a relink or file change.
+async function originalSource(media: Media, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const ext = extname(media.path).toLowerCase()
+  const file = await openAsBlob(media.path)
+  const info = await run(
+    'ffprobe',
+    [
+      '-v',
+      'error',
+      '-protocol_whitelist',
+      'file',
+      '-of',
+      'json',
+      '-show_entries',
+      'format=format_name:stream=codec_type:stream_disposition=attached_pic',
+      '-i',
+      media.path,
+    ],
+    { signal },
+  )
+  signal.throwIfAborted()
+  const {
+    format,
+    streams,
+  }: {
+    format: { format_name: string }
+    streams: { codec_type: string; disposition?: { attached_pic?: number } }[]
+  } = JSON.parse(info.toString())
+  const formats = format.format_name.split(',')
+  const mp4 = formats.includes('mp4') && ['.mp4', '.m4v', '.m4a'].includes(ext)
+  const webm = formats.includes('webm') && ext === '.webm'
+  const typed = (type: string) => file.slice(0, file.size, type)
+  if (media.kind === 'video') {
+    if (!streams.some((s) => s.codec_type === 'video' && !s.disposition?.attached_pic)) return
+    if (mp4) return typed('video/mp4')
+    if (webm) return typed('video/webm')
+  }
+  // Audio-only sharing must never carry an unrecognized video or artwork track.
+  if (media.kind !== 'audio' || !streams.length || !streams.every((s) => s.codec_type === 'audio'))
+    return
+  if (mp4) return typed('audio/mp4')
+  if (webm) return typed('audio/webm')
+  if (formats.includes('wav')) return typed('audio/wav')
+  if (formats.includes('mp3')) return typed('audio/mpeg')
+  if (formats.includes('ogg')) return typed('audio/ogg')
+}
+
 export function desktopDecoder(media: Media, signal: AbortSignal): MediaDecoder {
   if (!isAbsolute(media.path)) throw new Error('Relink the original on this desktop.')
   const lifetime = new AbortController()
@@ -31,6 +79,9 @@ export function desktopDecoder(media: Media, signal: AbortSignal): MediaDecoder 
     )
   }
   return {
+    // Original access is separate from the sample decoders. Core authorizes
+    // this route and the broker rechecks consent against the saved connection.
+    original: () => originalSource(media, running),
     async frames(times, spec, budget) {
       const crop = spec?.crop
       if (crop && (crop.x + crop.width > media.width || crop.y + crop.height > media.height))

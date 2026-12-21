@@ -1,3 +1,4 @@
+import { originalFetch } from '@widixo/core/assistant/api/media-protocol'
 import type { BrokerPath } from '@widixo/core/assistant/api/session'
 import { createHash, randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -177,16 +178,17 @@ export class AccountClient implements Cloud {
   }
   private async post(path: string, data: unknown = {}, signal?: AbortSignal, broker = false) {
     const timeout = AbortSignal.timeout(broker ? 180000 : 30000)
+    const original = path === '/analysis/original' ? originalFetch(data) : undefined
     const res = await fetch(this.origin + path, {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json',
+        ...(original?.headers ?? { 'Content-Type': 'application/json' }),
         'X-Cutline': '1',
         Origin: this.origin,
         ...(this.view && { 'X-Cutline-Session': this.view }),
         ...(this.cookie && { Cookie: this.cookie }),
       },
-      body: JSON.stringify(data),
+      body: original?.body ?? JSON.stringify(data),
       redirect: 'error',
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     }).catch(() => {
@@ -194,6 +196,10 @@ export class AccountClient implements Cloud {
       throw new Error('Could not reach Widixo Web. Check your connection and try again.')
     })
     if (res.status === 401) throw new SessionExpired()
+    if (original && res.status === 413) {
+      await res.body?.cancel()
+      return { state: 'done', sampled: false, text: '' }
+    }
     if (broker && !res.ok) {
       const reply = await res.json().catch(() => undefined)
       throw new Error(typeof reply?.error === 'string' ? reply.error : 'The provider request failed.')
