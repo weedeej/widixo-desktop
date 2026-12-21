@@ -1,3 +1,4 @@
+import type { BrokerPath } from '@widixo/core/assistant/api/session'
 import { createHash, randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
@@ -21,6 +22,7 @@ export interface Cloud {
 const status = z.object({
   accountId: z.string().regex(/^[0-9a-f]{64}$/),
   email: z.email(),
+  providers: z.boolean().optional(),
   view: z.string().regex(/^[0-9a-f]{32}$/),
 })
 export class SessionExpired extends Error {
@@ -36,7 +38,9 @@ export class Conflict extends Error {
   }
 }
 
-export function accountOrigin(value = process.env.WIDIXO_ACCOUNT_ORIGIN || 'http://127.0.0.1:4318') {
+export function accountOrigin(
+  value = process.env.WIDIXO_ACCOUNT_ORIGIN || 'https://widixo.a2aletheia.com',
+) {
   const url = URL.parse(value)
   if (
     !url ||
@@ -106,6 +110,7 @@ export async function authorize(
     const request = new URL(origin)
     request.search = new URLSearchParams({
       desktop: state,
+      providers: '1',
       port: String(address.port),
       challenge,
     }).toString()
@@ -166,7 +171,12 @@ export class AccountClient implements Cloud {
     if (client.account.accountId !== session.id) throw new SessionExpired()
     return client
   }
-  private async post(path: string, data: unknown = {}) {
+  request(path: BrokerPath, data: Record<string, unknown>, signal?: AbortSignal) {
+    if (!this.account.providers) throw new Error('Sign in again to use saved API providers.')
+    return this.post(path, data, signal, true)
+  }
+  private async post(path: string, data: unknown = {}, signal?: AbortSignal, broker = false) {
+    const timeout = AbortSignal.timeout(broker ? 180000 : 30000)
     const res = await fetch(this.origin + path, {
       method: 'POST',
       headers: {
@@ -178,11 +188,16 @@ export class AccountClient implements Cloud {
       },
       body: JSON.stringify(data),
       redirect: 'error',
-      signal: AbortSignal.timeout(30000),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     }).catch(() => {
-      throw new Error('Could not reach Widixo Web. Start the service and try again.')
+      signal?.throwIfAborted()
+      throw new Error('Could not reach Widixo Web. Check your connection and try again.')
     })
     if (res.status === 401) throw new SessionExpired()
+    if (broker && !res.ok) {
+      const reply = await res.json().catch(() => undefined)
+      throw new Error(typeof reply?.error === 'string' ? reply.error : 'The provider request failed.')
+    }
     if (res.status === 409) throw new Conflict()
     if (res.status === 413) throw new Error('Project metadata exceeds the workspace limit.')
     if (!res.ok) throw new Error('Widixo Web could not complete this request.')

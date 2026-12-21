@@ -119,6 +119,7 @@ test('browser handoff requires the expected state and origin and only exchanges 
     async (url) => {
       const request = new URL(url)
       assert.equal(request.origin, origin)
+      assert.equal(request.searchParams.get('providers'), '1')
       assert.equal(request.searchParams.has('verifier'), false)
       challenge = request.searchParams.get('challenge')!
       const callback =

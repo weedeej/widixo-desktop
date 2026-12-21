@@ -64,7 +64,7 @@ async function start() {
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (e) => e.preventDefault())
   window.webContents.session.setPermissionRequestHandler((_wc, _type, callback) => callback(false))
-  const accounts = new Accounts(profile, (store) => new Controller(store, window))
+  const accounts = new Accounts(profile, (store, client) => new Controller(store, window, client))
   await accounts.start()
   protocol.handle('cutline', (request) => serveMedia(accounts.controller.store, request))
   window.on('closed', () => accounts.close())

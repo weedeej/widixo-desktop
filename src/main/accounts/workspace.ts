@@ -34,7 +34,7 @@ export class Accounts {
   private changing = false
   constructor(
     private home: string,
-    private activate: (store: Store) => Controller,
+    private activate: (store: Store, client?: AccountClient) => Controller,
   ) {
     this.saved = join(home, 'account.dat')
   }
@@ -65,7 +65,7 @@ export class Accounts {
   }
   private attach(store: Store, client?: AccountClient) {
     this.client = client
-    this.active = this.activate(store)
+    this.active = this.activate(store, client)
     if (store.documents) store.documents.onChange = this.publish
   }
   async start() {

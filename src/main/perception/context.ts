@@ -7,13 +7,13 @@ import { sourceKey } from './coverage'
 export { contextTools } from '@widixo/core/shared/perception/context'
 
 export class SourceContext extends ReviewContext {
-  constructor(store: Store, pool: () => Media[]) {
+  constructor(store: Store, pool: () => Media[], api = false) {
     super(store, pool, {
       sourceKey: (media) => sourceKey(media, store.documents?.sources),
       inspectFrames,
       surveySheets,
-      batchSize: 30,
-      audioTools: 'music_map or transcribe speech',
+      batchSize: api ? 5 : 30,
+      audioTools: api ? 'analyze_music' : 'music_map or transcribe speech',
     })
   }
 }

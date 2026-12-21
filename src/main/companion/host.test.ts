@@ -19,10 +19,14 @@ import { run } from '../process'
 import { CompanionHost } from './host'
 import { Trust } from './trust'
 
-async function desktop(t: TestContext, remember = false) {
+async function desktop(
+  t: TestContext,
+  remember = false,
+  account?: ConstructorParameters<typeof Controller>[2],
+) {
   const root = await mkdtemp(join(tmpdir(), 'cutline-phone-'))
   const store = new Store(join(root, 'projects'))
-  const controller = new Controller(store, { isDestroyed: () => true } as BrowserWindow)
+  const controller = new Controller(store, { isDestroyed: () => true } as BrowserWindow, account)
   // Node has no OS keyring. Give each encrypted record an opaque handle and
   // keep the corresponding cleartext in memory for the duration of this test.
   const records = new Map<string, string>()
@@ -775,4 +779,91 @@ test('an upload becomes a seekable project source and handles expire on project 
   store.create('Other project')
   assert.equal((await send(url)).status, 404)
   assert.equal((await send('/media/' + otio.file)).status, 404)
+})
+
+test('a paired editor uses the desktop API model without gaining account or provider controls', async (t) => {
+  const id = crypto.randomUUID()
+  const connectionId = crypto.randomUUID()
+  let activeModel = 'primary'
+  const provider = () => ({
+    connected: true,
+    apiId: id,
+    label: 'test.example',
+    models: ['primary'],
+    activeModel,
+    defaultModel: 'primary',
+  })
+  const prompts: Record<string, unknown>[] = []
+  const { controller, store, pair, command } = await desktop(t, false, {
+    account: { providers: true },
+    async request(path, data) {
+      if (path === '/completion') {
+        prompts.push(data)
+        const message =
+          prompts.length === 1
+            ? {
+                content: null,
+                tool_calls: [
+                  {
+                    id: 'one',
+                    type: 'function',
+                    function: { name: 'rename_project', arguments: JSON.stringify({ name: 'Podcast' }) },
+                  },
+                ],
+              }
+            : { content: 'Renamed the project.' }
+        return { choices: [{ message }] }
+      }
+      assert.equal(path, '/provider')
+      switch (data.tool) {
+        case 'cloud_use':
+        case 'cloud_current':
+          return { provider: provider() }
+        case 'cloud_active_models':
+          return { models: ['primary', 'alternate'], options: [] }
+        case 'cloud_select_model':
+          activeModel = (data.args as { model: string }).model
+          return { provider: provider() }
+        case 'cloud_capabilities':
+          return { provider: provider(), connectionId, vision: false, audio: false }
+        case 'cloud_context':
+          return { output: 4096 }
+        default:
+          throw new Error('Unknown account action')
+      }
+    },
+  })
+  store.configure({ linked: true, model: 'local-codex', effort: 'high', serviceTier: 'priority' })
+  const initial = store.settings
+  await controller.command('cloud_use', { id })
+  await pair()
+  assert.equal((await command('provider')).value().apiId, id)
+  for (const tool of [
+    'cloud_status',
+    'cloud_use',
+    'cloud_connect',
+    'cloud_update',
+    'cloud_disconnect',
+    'cloud_default_model',
+    'use_codex',
+  ]) {
+    assert.equal((await command(tool, { id })).status, 403, tool)
+  }
+  assert.equal((await command('cloud_active_models', { id: crypto.randomUUID() })).status, 400)
+  assert.deepEqual((await command('cloud_active_models', { includeOptions: true })).value().models, [
+    'primary',
+    'alternate',
+  ])
+  assert.equal((await command('cloud_select_model', { model: 'alternate' })).status, 200)
+  assert.equal((await command('model', { model: 'primary' })).status, 400)
+  assert.equal((await command('assist', { prompt: 'Rename this project Podcast' })).status, 200)
+  assert.equal(store.project.name, 'Podcast', store.messages.at(-1)?.text)
+  assert.ok(prompts.length > 0)
+  for (const body of prompts) {
+    assert.equal(body.model, 'alternate')
+    assert.equal(body.providerId, id)
+    assert.equal(body.connectionId, connectionId)
+    assert.doesNotMatch(JSON.stringify(body), /local-codex|workshop_run|run_shell/)
+  }
+  assert.deepEqual(store.settings, initial)
 })

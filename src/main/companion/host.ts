@@ -30,6 +30,8 @@ const commands = new Set([
   'source_preview',
   'stop_source_preview',
   'model',
+  'cloud_active_models',
+  'cloud_select_model',
   'inference',
   'save_inference',
   'create',

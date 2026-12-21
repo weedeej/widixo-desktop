@@ -29,6 +29,9 @@ import { toOtio, validateTimeline } from '@widixo/core/shared/edit'
 import { assist } from './codex/agent'
 import { CodexClient } from './codex/client'
 import { Guidance } from './codex/guidance'
+import type { AccountClient } from './accounts/client'
+import { DesktopProviders } from './accounts/providers'
+import { ApiEdit } from './accounts/api-edit'
 import { LiveExtensions } from './extensions/updates'
 import { CodexCatalog, turnOptions } from './codex/options'
 import { probeMedia } from './perception'
@@ -88,6 +91,8 @@ export class Controller {
       this.window.webContents.send('change', { type: 'host_approval', value } satisfies Event)
   })
   private guidance?: Guidance
+  private apiEdit?: ApiEdit
+  private readonly providers?: DesktopProviders
   private monitors = new Map<boolean, { task: AbortController; requestId?: string }>()
   private sources = new Map<
     boolean,
@@ -103,7 +108,12 @@ export class Controller {
   constructor(
     readonly store: Store,
     readonly window: BrowserWindow,
+    account?: Pick<AccountClient, 'request'> & { account: { providers?: boolean } },
   ) {
+    if (account?.account.providers)
+      this.providers = new DesktopProviders(dirname(store.root), (path, body, signal) =>
+        account.request(path, body, signal),
+      )
     this.tools = new Tools(store)
     this.extensions = new Extensions(dirname(store.root))
     this.companion = new CompanionHost(
@@ -124,26 +134,40 @@ export class Controller {
         )
           task.abort()
     }
-    if (event.type === 'progress' && event.value && this.guidance?.steerId)
-      event = { type: 'progress', value: { ...event.value, steerId: this.guidance.steerId } }
+    const steerId = (this.apiEdit ?? this.guidance)?.steerId
+    if (event.type === 'progress' && event.value && steerId)
+      event = { type: 'progress', value: { ...event.value, steerId } }
     this.notifications.observe(event)
     this.companion.publish(event)
     if (!this.window.isDestroyed()) this.window.webContents.send('change', event)
   }
   private disposed = false
   get busy() {
-    return !!this.task || this.companion.busy || this.restarting
+    return !!this.task || !!this.providers?.busy || this.companion.busy || this.restarting
   }
   dispose() {
     this.disposed = true
     this.notification?.close()
     this.task?.abort()
+    this.providers?.close()
     this.companion.dispose()
     for (const monitor of this.monitors.values()) monitor.task.abort()
     for (const source of this.sources.values()) source.task.abort()
     for (const c of this.clients) c.stop()
   }
-  private async provider(login = false) {
+  private publishProvider = (value: Provider) => {
+    if (this.disposed) return value
+    this.catalog = this.providers ? { ...value, accountProviders: true } : value
+    this.emit({ type: 'provider', value: this.catalog })
+    return this.catalog
+  }
+  private async provider(login = false): Promise<Provider> {
+    const providers = this.providers
+    if (providers?.usesApi) {
+      const id = providers.id
+      const current = await providers.current().catch(() => providers.unavailable())
+      return id === providers.id ? this.publishProvider(current) : this.catalog
+    }
     let value: Provider = { connected: false, label: 'Disconnected', models: [] }
     if (this.store.settings.linked) {
       const client = new CodexClient(this.store.root, false, 'media')
@@ -160,9 +184,36 @@ export class Controller {
       }
     }
     if (!this.store.settings.linked) value = { connected: false, label: 'Disconnected', models: [] }
-    this.catalog = value
-    this.emit({ type: 'provider', value })
-    return value
+    return providers?.usesApi ? this.catalog : this.publishProvider(value)
+  }
+  private apiAssistant(args: Record<string, unknown>, extractOnly = false) {
+    const providers = this.providers!
+    if (providers.busy) throw new Error('Wait for the provider change to finish.')
+    return this.job(
+      extractOnly ? 'Reading editorial decisions' : 'Preparing your edit',
+      async (signal) => {
+        const turn = new ApiEdit(this.store, this.extensions.skills)
+        if (!extractOnly) this.apiEdit = turn
+        try {
+          return await this.notifications.run(this.store.project.name, signal, () =>
+            turn.run(
+              providers,
+              args,
+              signal,
+              this.emit,
+              this.publishProvider,
+              this.approvals.request,
+              extractOnly,
+            ),
+          )
+        } catch (e) {
+          if (extractOnly) throw e
+          this.store.log({ role: 'error', text: signal.aborted ? 'Stopped' : message(e) })
+        } finally {
+          this.apiEdit = undefined
+        }
+      },
+    )
   }
   private async job<T>(
     label: string,
@@ -357,6 +408,24 @@ export class Controller {
     if (this.restarting || this.disposed) throw new Error('Widixo is restarting.')
     const { store, tools } = this
     const { project } = store
+    if (tool.startsWith('cloud_') || tool === 'use_codex') {
+      if (!this.providers) throw new Error('Sign in again to use saved API providers.')
+      if (this.task && !['cloud_status', 'cloud_active_models'].includes(tool))
+        throw new Error('Wait for the current task or stop it first.')
+      if (tool === 'use_codex') {
+        if (phone) throw new Error('Select Codex on the paired desktop.')
+        this.providers.useCodex()
+        store.configure({ linked: true })
+        this.capabilities = new CodexCatalog()
+        return this.provider()
+      }
+      return this.providers.command(tool, a, phone, this.publishProvider)
+    }
+    if (
+      this.providers?.usesApi &&
+      ['link', 'login', 'model', 'inference', 'save_inference'].includes(tool)
+    )
+      throw new Error('Switch to Codex on the desktop first.')
     if (tool === 'skill_inspect') return this.extensions.skills.inspect(z.string().parse(a.id))
     if (tool === 'server_list') {
       const servers = await this.extensions.servers.details()
@@ -505,10 +574,11 @@ export class Controller {
         return
       case 'answer_brief':
       case 'steer': {
-        if (!this.guidance || this.task?.signal.aborted)
+        const guidance = this.apiEdit ?? this.guidance
+        if (!guidance || this.task?.signal.aborted)
           throw new Error('The assistant has finished. Send a new request.')
-        if (tool === 'answer_brief') return this.guidance.answer(a)
-        return this.guidance.steer(a)
+        if (tool === 'answer_brief') return guidance.answer(a)
+        return guidance.steer(a)
       }
       case 'source_preview':
         return this.previewSource(
@@ -665,6 +735,7 @@ export class Controller {
       }
       case 'suggest_direction': {
         if (!project.timeline.clips.length) throw new Error('Choose an edited timeline first.')
+        if (this.providers?.usesApi) return this.apiAssistant(a, true)
         if (!store.settings.linked) throw new Error('Link Codex in Settings first.')
         const turn = new Tools(store, undefined, true)
         const options = turnOptions(this.catalog, store.settings)
@@ -684,6 +755,7 @@ export class Controller {
       case 'assist': {
         const prompt = z.string().trim().min(1).max(16000).parse(a.prompt)
         const requestId = z.uuid().optional().parse(a.requestId)
+        if (this.providers?.usesApi) return this.apiAssistant(a)
         if (!store.settings.linked) throw new Error('Link Codex CLI in Settings first.')
         // Validation failures must reach the composer without consuming the draft.
         const options = turnOptions(this.catalog, store.settings)
