@@ -8,22 +8,27 @@ This repository contains the Windows editor and its pairing server. The only sib
 
 ## Run
 
-Choose a Windows x64 download from a trusted release. The Windows executables have no Authenticode certificate.
+Choose a Windows x64 edition from a trusted release. **Standard** lets you edit as a guest or sign in to sync projects. **Local** opens directly in guest mode with its own library and no Widixo Web connection, sign-in, project sync or account-managed providers. You can install both side by side.
 
-- **Setup** — Run `Widixo-Setup-<version>.exe` to install for your Windows account. Setup downloads and verifies [yt-dlp](#import-from-youtube) and any missing FFmpeg and FFprobe tools. If the download fails, reconnect and retry. Open Widixo from the Start menu or desktop shortcut.
-- **Portable** — Extract all of `Widixo-Portable-<version>.zip` and open `Widixo/Widixo.exe`. Keep its files together. Widixo fetches missing FFmpeg and FFprobe tools when needed, which can happen while preparing the demo project. The first YouTube search or import fetches yt-dlp if needed.
+| Edition  | Setup                                 | Portable                                 |
+| -------- | ------------------------------------- | ---------------------------------------- |
+| Standard | `Widixo-Standard-Setup-<version>.exe` | `Widixo-Standard-Portable-<version>.zip` |
+| Local    | `Widixo-Local-Setup-<version>.exe`    | `Widixo-Local-Portable-<version>.zip`    |
 
-Choose **As guest** to start editing locally or **Sign in** to sync projects. Both downloads use your Windows profile for projects, preferences and verified tools by default. Widixo can use existing FFmpeg and FFprobe installations on PATH and leaves the system PATH unchanged.
+- **Setup** — Run the installer for your Windows account. Stay online while Setup downloads and verifies [yt-dlp](#import-from-youtube) and any missing FFmpeg and FFprobe tools. If the download fails, reconnect and retry. Open **Widixo** or **Widixo Local** from the Start menu or desktop shortcut.
+- **Portable** — Extract the entire ZIP. Open `Widixo/Widixo.exe` for Standard or `Widixo Local/Widixo Local.exe` for Local. Keep the files together. Widixo fetches missing FFmpeg and FFprobe tools when needed, which can happen while preparing the demo project. The first YouTube search or import fetches yt-dlp if needed.
+
+Within each edition, Setup and Portable share projects, preferences and verified tools under your Windows profile by default. Both editions can use existing FFmpeg and FFprobe installations on PATH and leave the system PATH unchanged. The Windows executables have no Authenticode certificate.
 
 For the separate Companion kit, extract everything into a writable folder and open the top-level `Widixo.exe` in the host folder. Keep its `versions` directory in place. The kit's update manifests carry Widixo's signature.
 
-Manual editing, local analysis, instrumental music, saving creative templates and export work without a Codex account. For assistant edits you can use a saved API provider after signing in, or install Codex CLI (`npm install -g @openai/codex`) and link it in Settings. Widixo uses your existing CLI login or starts its browser sign-in. Set `CUTLINE_CODEX` to the absolute path of a native Codex executable for a custom installation. The [app-server interface](https://developers.openai.com/codex/app-server/) uses experimental dynamic tools.
+Manual editing, local analysis, instrumental music, saving creative templates and export work without a Codex account. For assistant edits in either edition, install Codex CLI (`npm install -g @openai/codex`) and link it in Settings. Widixo uses your existing CLI login or starts its browser sign-in. Standard also supports saved API providers after Widixo sign-in. Set `CUTLINE_CODEX` to the absolute path of a native Codex executable for a custom installation. The [app-server interface](https://developers.openai.com/codex/app-server/) uses experimental dynamic tools.
 
 ## Widixo account
 
-Choose **As guest** to keep editing your local library, or **Sign in** to open Widixo Web in your usual browser. Confirm **Connect desktop** in the browser. Reopen the account dialog from the title bar to sync or sign out. Existing local projects stay in the guest library. Each signed-in account has its own local media links, settings, extensions and paired devices. Switching profiles disconnects the previous companion session. The Codex CLI connection is independent of Widixo sign-in.
+In Standard, choose **As guest** to keep editing your local library, or **Sign in** to open Widixo Web in your usual browser. Confirm **Connect desktop** in the browser. Reopen the account dialog from the title bar to sync or sign out. Existing local projects stay in the guest library. Each signed-in account has its own local media links, settings, extensions and paired devices. Switching profiles disconnects the previous companion session. The Codex CLI connection is independent of Widixo sign-in.
 
-Desktop makes outbound requests to [Widixo Web](https://widixo.a2aletheia.com/app) by default. To change the address, set `WIDIXO_ACCOUNT_ORIGIN` to the origin without the `/app` path in the environment or copy `.env.example` to `.env.local` in the source checkout. Packaged launches can set `WIDIXO_ENV_FILE` to an absolute file path. Process values take precedence. Point this at a loopback Web preview for local development.
+Standard uses `https://widixo.a2aletheia.com` for [Widixo Web](https://widixo.a2aletheia.com/app) when `WIDIXO_ACCOUNT_ORIGIN` is unset or empty. Local ignores this variable. To change the Standard account service, set the origin without the `/app` path in the environment or copy `.env.example` to `.env.local` in the source checkout and edit it. Packaged launches can set `WIDIXO_ENV_FILE` to an absolute file path. Process values take precedence. Use a loopback Web preview for development.
 
 **Settings > Assistant** lists Codex CLI and your saved OpenAI, OpenRouter and custom OpenAI-compatible connections. Choose **Add provider** to test and save another key, or **Use** to change the active provider on this desktop. Your Codex login and model preferences stay available. Account provider keys and headers go directly to the Web vault. Only a connection ID is saved on this device. Removing a connection removes it across the account. Sign out and back in to approve provider access if you previously granted only project access.
 
@@ -63,7 +68,7 @@ The desktop host sends search terms directly to YouTube using yt-dlp. Search req
 
 You can also give Assistant a direct link and ask for a specific excerpt or audio format. Widixo includes the [YouTube guide](assets/skills/youtube.md) automatically for links when the skill is enabled. You can select it with `$youtube`.
 
-Setup downloads the [pinned official yt-dlp release](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12) during installation. Portable downloads it on demand. Widixo verifies the file size and SHA-256 digest before caching it for the current Windows user. Guest and signed-in profiles can reuse that copy. To use a different executable for the current profile, select it under **Settings → Local processing**.
+Setup downloads the [pinned official yt-dlp release](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12) during installation. Portable downloads it on demand. Widixo verifies the file size and SHA-256 digest before caching it for the current Windows user in that edition. In Standard, guest and signed-in profiles can reuse that copy. To use a different executable for the current profile, select it under **Settings → Local processing**.
 
 ## Assistant shortcuts and extensions
 
@@ -141,11 +146,11 @@ Assistant can also consult up to three independent read-only Codex reviewers at 
 
 ## Updates
 
-For Setup and Portable, close Widixo and run the new installer or extract the new ZIP into a fresh folder. You can check the running version beside the **Settings** title. On a paired Android or web companion, tap the sliders beside **Export** to see the companion editor version.
+For Setup and Portable, close Widixo and choose the new download for the same edition. Run the installer or extract the ZIP into a fresh folder. Standard upgrades the original Widixo installation. You can check the running version beside the **Settings** title. On a paired Android or web companion, tap the sliders beside **Export** to see the companion editor version.
 
 The Companion kit launcher checks its local release folder on startup and every five minutes. Choose **Settings → Desktop updates → Check for updates** to check immediately. New versions also appear in the title bar. Save any unfinished text, finish transfers or renders, then choose **Update and restart**. The launcher waits for the new editor to load a project before switching versions. If verification or startup fails, the previous version reopens. Your project library and device settings live outside the installation.
 
-The local build watches the parent `release` folder. If you move the installation, select **Choose folder** and point it at that folder, a mounted shared release directory or a new extracted host folder containing `cutline-update.json`. There is no public server or store account. Only changed files need to come from the release folder. Reserve space for the full new version locally. Older versions are kept for recovery.
+The Companion kit launcher watches the parent `release` folder. If you move the installation, select **Choose folder** and point it at that folder, a mounted shared release directory or a new extracted host folder containing `cutline-update.json`. There is no public server or store account. Only changed files need to come from the release folder. Reserve space for the full new version locally. Older versions are kept for recovery.
 
 For developers, increment the package version for each distribution. Keep `cutline.androidVersionCode` unchanged for editor and host changes. Increase it for native Android releases. Increase `cutline.bridge` when the editor requires an incompatible native API, and ship a new native version at the same time. Run `npm run companion` to create a signed host, publish the local feed and build the companion. The first build creates the permanent desktop installation. Later releases leave it running. Use `npm run build` for iterative work.
 
@@ -246,7 +251,7 @@ The question-mark button opens shortcuts and replays the skippable tour. Space t
 
 ## Data and processing
 
-- The project name menu switches local projects. On Windows, data lives in `%APPDATA%/Widixo/projects`. Set `CUTLINE_HOME` to an absolute directory to isolate another profile. Back up the projects folder **and** your original media.
+- The project name menu switches local projects. By default, guest projects live in `%APPDATA%/Widixo/projects` for Standard and `%APPDATA%/Widixo Local/projects` for Local. Set `WIDIXO_HOME` or the legacy `CUTLINE_HOME` to an absolute directory to isolate another profile. Use a different directory for each edition. Back up the projects folder **and** your original media.
 - Files imported from the desktop stay in place. Android and web uploads, imported URLs, YouTube downloads and generated music have their own copies in the host profile. Use **Relink** after moving or replacing media to rebuild its poster and clear old analysis. The replacement must cover the original duration and streams. Removing a source from the library drops undo entries that depended on it. Current cuts and checkpoints must release the source first.
 - Project JSON stores the media index, notes, analysis, current timeline, pending storyboard, up to 100 undo entries, checkpoints, project usage and conversation history. A sibling temporary file is flushed before each replacement. Moment annotations are separate files in the project folder. Templates and preferences live in the library index.
 - Scroll up and choose **Load older conversation** to read earlier entries. As context fills, Widixo summarizes earlier exchanges for the model. **Context Compacting** and **Context Compacted** mark this in chat. Original messages remain readable. Clearing chat removes the conversation, its summary and previous selection hints. Observations stay in a separate project file and can be recalled for later edits. Replacing a file or changing its media notes invalidates the associated observations. Creative templates carry only general direction.
@@ -257,19 +262,19 @@ The question-mark button opens shortcuts and replays the skippable tour. Space t
 
 ## Develop
 
-To build from source, install Node.js 22.16+ and npm, check out Core at `../widixo-core`, then run these commands in the Desktop repo.
+To build all four downloads, use Windows x64 with Node.js 22.16+, npm, Windows `tar.exe` and 7-Zip (`7z.exe` on PATH). Check out matching versions of `widixo-core` and `widixo-desktop` side by side. These are the only repositories needed. The build downloads dependencies, the Remotion browser and a checksum-verified NSIS compiler. Run these commands in `widixo-desktop` on a clean checkout.
 
 ```powershell
 npm ci
-npm start
+npm run downloads
 ```
 
-Run `npm ci` again after Core changes. `npm run build` checks types and produces the desktop editor and native render worker. `npm run package` builds the standalone Windows app at `release/Widixo/Widixo.exe`.
+`npm run downloads` builds both editions and writes the [four files listed above](#run) to `release/` in one pass. No edition flags, account configuration or Web deployment are required. Run `npm ci` again after Core changes.
 
-On Windows x64, run `npm run downloads` to create the Setup EXE and Portable ZIP in `release/` from the same standalone build. Install 7-Zip and put `7z` on PATH. The build fetches the NSIS compiler locally.
+For Standard development, `npm start` launches the editor, `npm run build` checks types and produces the editor and native render worker, and `npm run package` creates the unpacked Windows app at `release/Widixo/Widixo.exe`.
 
 To build the optional kit, check out the matching [widixo-companion](https://github.com/weedeej/widixo-companion) release beside Desktop and Core. Set up Android there and run `npm ci` in Companion. From Desktop, run `npm run companion`. This builds both apps separately, then adds the compiled Companion editor, PWA and APK to the signed host. Both builds must use the same update signing key. Android upgrades use the existing key at `../widixo-companion/android/.signing/debug.jks` by default. Set `WIDIXO_ANDROID_KEYSTORE` only when the key is elsewhere.
 
-Fresh profiles use the Widixo app data folder. Existing Cutline profiles are opened in place, keeping their projects, pairings and credentials. `WIDIXO_HOME` overrides the path. Upgrading from an older launcher may require choosing the new host release folder once. The older internal executable name and update identifiers remain valid for signed updates.
+Standard opens existing Cutline profiles in place, keeping their projects, pairings and credentials. Local starts with its own profile. Upgrading from an older launcher may require choosing the new host release folder once. The older internal executable name and update identifiers remain valid for signed updates.
 
 [Shared core](https://github.com/weedeej/widixo-core) owns the editing model, creative templates, project history, editor UI and common scene layout. [Host tools](src/main/tools.ts) add local analysis and rendering. [Assistant instructions](src/main/codex/instructions.ts) and [the turn loop](src/main/codex/agent.ts) run on the host.

@@ -10,18 +10,23 @@ import { prepareReleaseKey } from './release-key.mjs'
 import { clearCompanion, copyAssets } from './desktop-assets.mjs'
 import './production.mjs'
 
+async function buildEdition(outdir, local) {
+  await buildUI('../../' + outdir + '/ui', { local })
+  await bundle({
+    entryPoints: { main: 'src/main/index.ts', preload: 'src/main/preload.ts' },
+    define: { __WIDIXO_LOCAL__: JSON.stringify(local) },
+    external: ['electron'],
+    bundle: true,
+    platform: 'node',
+    target: 'node22',
+    outdir,
+    outExtension: { '.js': '.cjs' },
+  })
+}
+
 await prepareReleaseKey()
 await clearCompanion('dist')
-await buildUI('../../dist/ui')
-await bundle({
-  entryPoints: { main: 'src/main/index.ts', preload: 'src/main/preload.ts' },
-  external: ['electron'],
-  bundle: true,
-  platform: 'node',
-  target: 'node22',
-  outdir: 'dist',
-  outExtension: { '.js': '.cjs' },
-})
+await buildEdition('dist', false)
 await copyAssets('assets', 'dist/assets')
 const icon = new Resvg(await readFile('node_modules/@widixo/core/assets/icon.svg')).render().asPng()
 await writeFile('dist/assets/icon.png', icon)
@@ -34,6 +39,15 @@ if (existsSync('.models/tiny.pt')) {
     throw new Error('Unexpected Whisper checkpoint checksum')
   await cp('.models/tiny.pt', 'dist/assets/tiny.pt')
 } else await rm('dist/assets/tiny.pt', { force: true })
+
+if (process.argv.includes('--downloads')) {
+  // Compile the app for each edition, but build the Remotion renderer only once.
+  await rm('dist-local', { recursive: true, force: true })
+  await buildEdition('dist-local', true)
+  for (const entry of ['production', 'assets', 'web-key.der'])
+    await cp('dist/' + entry, 'dist-local/' + entry, { recursive: true })
+}
+
 if (process.argv.includes('--start')) {
   const env = { ...process.env }
   delete env.ELECTRON_RUN_AS_NODE

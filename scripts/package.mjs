@@ -18,29 +18,33 @@ const downloads = process.argv.includes('--downloads')
 if (host && downloads) throw new Error('Package the standalone downloads separately from the host.')
 // Prior desktop launchers verify this precise path inside the signed version.
 const signedHostName = 'Cutline.exe' // legacy-identity
-const executable = host ? signedHostName : productName + '.exe'
+const standard = { edition: 'Standard', productName, dist: 'dist' }
 await mkdir('release', { recursive: true })
 // Never propagate stale files from a developer's existing release/Widixo installation.
 const installer = host || downloads ? await mkdtemp(join('release', '.publish-')) : ''
-const output = host
-  ? join(installer, 'versions', version)
-  : downloads
-    ? join(installer, productName)
-    : 'release/Widixo'
 try {
-  await packageDesktop()
-  if (host) {
-    const { publish } = await import('./publish.mjs')
-    await publish(installer, version)
-  } else if (downloads) {
+  if (downloads) {
     const { buildDownloads } = await import('./windows/downloads.mjs')
-    await buildDownloads(installer, version)
-  } else console.log('Built ' + join(output, executable))
+    const editions = [
+      standard,
+      { edition: 'Local', productName: productName + ' Local', dist: 'dist-local' },
+    ]
+    for (const app of editions) await packageDesktop(join(installer, app.productName), app)
+    await buildDownloads(installer, version, editions)
+  } else {
+    const output = host ? join(installer, 'versions', version) : join('release', productName)
+    await packageDesktop(output, standard)
+    if (host) {
+      const { publish } = await import('./publish.mjs')
+      await publish(installer, version)
+    } else console.log('Built ' + join(output, productName + '.exe'))
+  }
 } finally {
   if (installer) await rm(installer, { recursive: true, force: true, maxRetries: 3 })
 }
 
-async function packageDesktop() {
+async function packageDesktop(output, { productName, dist }) {
+  const executable = host ? signedHostName : productName + '.exe'
   const app = join(output, 'resources', 'app')
   await mkdir(output, { recursive: true })
   await cp(dirname(electron), output, { recursive: true, filter: (path) => path !== electron })
@@ -65,14 +69,15 @@ async function packageDesktop() {
   }
   resources.outputResource(exe)
   await writeFile(join(output, executable), Buffer.from(exe.generate()))
-  await copyDesktop('dist', join(app, 'dist'))
+  await copyDesktop(dist, join(app, 'dist'))
   // Drop obsolete, content-hashed UI bundles on repeat builds.
   const assets = join(app, 'dist', 'ui', 'assets')
-  const current = new Set(await readdir('dist/ui/assets'))
+  const current = new Set(await readdir(join(dist, 'ui/assets')))
   for (const file of await readdir(assets)) {
     if (!current.has(file) && /^[\w-]+\.(js|css)$/.test(file)) await rm(join(assets, file))
   }
-  if (!existsSync('dist/assets/tiny.pt')) await rm(join(app, 'dist/assets/tiny.pt'), { force: true })
+  if (!existsSync(join(dist, 'assets/tiny.pt')))
+    await rm(join(app, 'dist/assets/tiny.pt'), { force: true })
   await writeFile(join(app, 'package.json'), JSON.stringify({ name, productName, version, main }))
   // Remotion resolves the pinned headless browser relative to the worker's
   // package root. Ship only that revision and its matching native compositor.

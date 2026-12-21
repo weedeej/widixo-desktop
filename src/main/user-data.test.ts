@@ -23,3 +23,17 @@ test('desktop home reuses only existing libraries and honors both profile overri
   assert.equal(desktopHome(root, env), env.WIDIXO_HOME)
   assert.equal(desktopHome(root, { CUTLINE_HOME: env.CUTLINE_HOME }), env.CUTLINE_HOME)
 })
+
+test('Local has its own profile even when Standard and legacy libraries exist', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'widixo-editions-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  for (const name of ['Widixo', legacyProduct]) {
+    const projects = join(root, name, 'projects')
+    await mkdir(projects, { recursive: true })
+    await writeFile(join(projects, 'library.json'), '{}')
+    assert.equal(desktopHome(root, {}, true), join(root, 'Widixo Local'))
+  }
+  const custom = join(root, 'test')
+  assert.equal(desktopHome(root, { WIDIXO_HOME: custom }, true), custom)
+  assert.equal(desktopHome(root, { CUTLINE_HOME: custom }, true), custom)
+})

@@ -8,7 +8,11 @@ import { readKey } from './manifests'
 
 export class UpdateService {
   private version = app?.getVersion() ?? '0.0.0'
-  private home = installRoot(process.execPath, this.version)
+  // The signed Companion host feed contains Standard builds only.
+  private home =
+    typeof __WIDIXO_LOCAL__ !== 'undefined' && __WIDIXO_LOCAL__
+      ? undefined
+      : installRoot(process.execPath, this.version)
   private desktop?: Promise<DesktopUpdates>
   private release() {
     const home = this.home

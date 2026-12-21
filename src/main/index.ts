@@ -2,15 +2,15 @@ import { app, BrowserWindow, ipcMain, protocol, dialog, Menu } from 'electron'
 import { join } from 'node:path'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { parseEnv } from 'node:util'
-import { Accounts } from './accounts/workspace'
+import { openWorkspace } from './workspace'
 import { Controller } from './controller'
 import { addDemo, serveMedia } from './media'
 import { desktopHome } from './user-data'
 import { configureMediaTools } from './dependencies/media'
 import { Dependencies } from './dependencies/manager'
 
-app.setName('Widixo')
-const profile = desktopHome(app.getPath('appData'))
+app.setName(__WIDIXO_LOCAL__ ? 'Widixo Local' : 'Widixo')
+const profile = desktopHome(app.getPath('appData'), process.env, __WIDIXO_LOCAL__)
 mkdirSync(profile, { recursive: true })
 app.setPath('userData', profile)
 app.setPath('sessionData', profile)
@@ -53,7 +53,9 @@ async function start() {
   const env = process.env.WIDIXO_ENV_FILE || join(__dirname, '..', '.env.local')
   if (existsSync(env)) {
     const config = parseEnv(readFileSync(env, 'utf8'))
-    for (const key of ['WIDIXO_ACCOUNT_ORIGIN', 'WIDIXO_COMPANION_WEB_ORIGIN'])
+    const keys = ['WIDIXO_COMPANION_WEB_ORIGIN']
+    if (!__WIDIXO_LOCAL__) keys.push('WIDIXO_ACCOUNT_ORIGIN')
+    for (const key of keys)
       if (config[key] && process.env[key] === undefined) process.env[key] = config[key]
   }
   const window = new BrowserWindow({
@@ -64,7 +66,7 @@ async function start() {
     backgroundColor: '#111216',
     frame: false,
     show: false,
-    title: 'Widixo',
+    title: app.getName(),
     icon: join(__dirname, 'assets', 'icon.png'),
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'),
@@ -77,35 +79,38 @@ async function start() {
     if (window.isMinimized()) window.restore()
     window.focus()
   })
+  if (__WIDIXO_LOCAL__) window.on('page-title-updated', (event) => event.preventDefault())
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (e) => e.preventDefault())
   window.webContents.session.setPermissionRequestHandler((_wc, _type, callback) => callback(false))
-  const accounts = new Accounts(profile, (store, client) => new Controller(store, window, client))
-  await accounts.start()
-  protocol.handle('cutline', (request) => serveMedia(accounts.controller.store, request))
-  window.on('closed', () => accounts.close())
+  const workspace = await openWorkspace(
+    profile,
+    (store, client) => new Controller(store, window, client),
+  )
+  protocol.handle('cutline', (request) => serveMedia(workspace.controller.store, request))
+  window.on('closed', () => workspace.close())
   app.on('window-all-closed', () => app.quit())
   ipcMain.handle('command', (event, tool, args) => {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame)
       throw new Error('Untrusted window')
-    return accounts.command(tool, args)
+    return workspace.command(tool, args)
   })
   ipcMain.handle('drop', (event, paths) => {
     if (event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame)
-      return accounts.controller.import(paths)
+      return workspace.controller.import(paths)
   })
   ipcMain.on('window', (_event, action) => {
     if (action === 'close') window.close()
     if (action === 'minimize') window.minimize()
     if (action === 'maximize') window.isMaximized() ? window.unmaximize() : window.maximize()
   })
-  const { store } = accounts.controller
-  await accounts.controller.prune().catch(console.warn)
+  const { store } = workspace.controller
+  await workspace.controller.prune().catch(console.warn)
   if (store.isNew && !store.documents) {
     const demo = addDemo(
       store,
       join(__dirname, 'assets', 'demo'),
-      () => !window.isDestroyed() && accounts.controller.store === store && !accounts.controller.busy,
+      () => !window.isDestroyed() && workspace.controller.store === store && !workspace.controller.busy,
     ).catch(console.warn)
     // A fresh portable copy can open immediately while its tools download.
     if (!tools?.needsSetup) await demo

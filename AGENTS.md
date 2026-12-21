@@ -1,8 +1,10 @@
 # Widixo Desktop
 
-Work here on the Electron host, assistant integration, local production, media tools, paired-device server and signed desktop releases. Standard renders run directly on the host. Keep desktop approval for generated scripts, dependency installs and custom compositions.
+Work here on the Electron host, assistant integration, local production, media tools, paired-device server and signed desktop releases. Timeline renders run directly on the host. Keep desktop approval for generated scripts, dependency installs and custom compositions.
 
-Windows Setup downloads and verifies yt-dlp and provisions missing FFmpeg and FFprobe during installation. Portable fetches missing tools on demand, including yt-dlp on the first YouTube search or import. Keep yt-dlp and the standalone FFmpeg and FFprobe executables out of Git, the installer payload and the Portable ZIP. Retain Remotion’s internal ffmpeg.exe and ffprobe.exe only inside its required Windows compositor package in both downloads.
+Keep Standard and Local as separate Windows editions. Standard retains the Widixo installation, guest library and optional Widixo account features. Local uses its own Widixo Local installation and profile. Open Local directly as a guest and keep Widixo account UI, sessions, sync and account providers disabled regardless of `WIDIXO_ACCOUNT_ORIGIN`. Preserve local editing, Codex CLI and Android pairing in both editions.
+
+In both editions, Setup downloads and verifies yt-dlp and provisions missing FFmpeg and FFprobe during installation. Portable fetches missing tools on demand, including yt-dlp on the first YouTube search or import. Keep yt-dlp and the standalone FFmpeg and FFprobe executables out of Git, the installers and the Portable ZIPs. Retain Remotion’s internal ffmpeg.exe and ffprobe.exe only inside its required Windows compositor package in all four downloads.
 
 Use the sibling widixo-core checkout for shared editing logic and UI. The paired client and PWA are in widixo-companion. Refresh installed copies with npm ci when a sibling dependency changes. Use the shared timeline commands and source evidence when editing. Source names, links, identifiers and timecodes are allowed in template names and guidance. Keep personal details, project notes and quotations separate.
 
@@ -15,15 +17,22 @@ Always follow the current design scheme for UI primitives and components. Reuse 
 For a completed product change, deliver a verified build unless the user narrows the scope. Skip version bumps, builds and restarts for documentation, instructions or tests alone unless requested.
 
 1. Coordinate with ../widixo-companion. Choose the next unused patch version by default, matching both package versions and lockfiles. Keep `cutline.androidVersionCode` and `cutline.bridge` aligned in both manifests. Increment the Android code for native shell or bridge changes. Increment the bridge for incompatible native API changes and ship a new native build with it.
-2. Refresh changed sibling packages with `npm ci` in their consumers, companion before desktop. Check the existing update signing key and Android keystore before packaging. Preserve both identities across upgrades.
-3. For every approved Desktop release, run `npm run downloads` to create both Windows downloads, `release/Widixo-Setup-<version>.exe` and `release/Widixo-Portable-<version>.zip`. Verify the installed and extracted apps launch with the correct version using isolated profiles.
-4. Separately, run `npm run companion` here once. It builds the Android client, PWA and Windows host, signs the update manifests and updates the local feed. For iterative builds use `npm run build`. Use `npm run package` for the unpacked standalone Windows app.
+2. Refresh changed sibling packages with `npm ci` in their consumers, companion before desktop. For releases, check the existing update signing key before packaging and the Android keystore before building the Companion kit. Preserve both identities across upgrades.
+3. For every approved Desktop release, run `npm run downloads` from this repository to build all four files in `release/`. Keep this command usable with just the Desktop and Core checkouts. See [Develop](README.md#develop) for prerequisites.
+   - `Widixo-Standard-Setup-<version>.exe`
+   - `Widixo-Local-Setup-<version>.exe`
+   - `Widixo-Standard-Portable-<version>.zip`
+   - `Widixo-Local-Portable-<version>.zip`
+
+   Launch both installed and both extracted apps using isolated profiles. Check the version, separate installation paths, shortcuts and uninstall entries. Verify Standard retains the guest and sign-in choices against a loopback Web preview. Verify Local can edit and save without Web, ignores saved account state and makes no Widixo account requests even with a test origin configured.
+
+4. Separately, run `npm run companion` here once. It builds the Android client, PWA and Standard Windows host, signs the update manifests and updates the local feed. For iterative builds use `npm run build`. Use `npm run package` for the unpacked Standard Windows app.
 5. Create `release/Widixo-Companion-Kit-<version>.zip` containing the entire `release/Widixo-Host-<version>/` directory and the matching `../widixo-companion/release/Widixo-Companion-<version>.apk` at the ZIP root. Keep the launcher, versions directory, update manifests and hidden release files intact.
 6. Check the manifest signatures and file hashes, APK certificate continuity, bundled APK hash and ZIP layout. Verify the versioned launcher and changed behavior with an isolated profile. Distinguish signed update manifests from Windows Authenticode signing. The stable desktop installation may still run a previous version.
 
-Review and commit task changes separately in each affected repo. Push to the configured branches, verify the remote commits and check working trees for leftover changes. Preserve unrelated edits and repository visibility. Link verified deliverables and report any unfinished checks. Include absolute links to Setup, Portable, the new versioned launcher, APK and Companion kit ZIP.
+Review and commit task changes separately in each affected repo. Push to the configured branches, verify the remote commits and check working trees for leftover changes. Preserve unrelated edits and repository visibility. Report any unfinished checks. Include absolute links to the four verified Windows downloads, the new versioned launcher, APK and Companion kit ZIP.
 
-For every approved Desktop release, unless the user narrows the scope, attach the Setup EXE and Portable ZIP to the matching `widixo-desktop` GitHub Release for the verified commit. Compare both uploaded files’ names, sizes and SHA-256 digests with the local builds and link both downloads. Preserve the repository’s existing visibility, currently private.
+For every approved Desktop release, unless the user narrows the scope, attach the Standard and Local Setup EXEs and Portable ZIPs to the matching `widixo-desktop` GitHub Release for the verified commit. Compare each uploaded file’s name, size and SHA-256 digest with its local build and link all four downloads. Preserve the repository’s existing visibility, currently private.
 
 ## Testing
 

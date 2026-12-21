@@ -30,8 +30,9 @@ import { assist } from './codex/agent'
 import { CodexClient } from './codex/client'
 import { Guidance } from './codex/guidance'
 import type { AccountClient } from './accounts/client'
-import { DesktopProviders } from './accounts/providers'
-import { ApiEdit } from './accounts/api-edit'
+import type { DesktopProviders } from './accounts/providers'
+import type { ApiEdit } from './accounts/api-edit'
+import { accountTools } from './workspace'
 import { LiveExtensions } from './extensions/updates'
 import { CodexCatalog, turnOptions } from './codex/options'
 import { probeMedia } from './perception'
@@ -111,8 +112,8 @@ export class Controller {
     account?: Pick<AccountClient, 'request'> & { account: { providers?: boolean } },
     companionRoot?: string,
   ) {
-    if (account?.account.providers)
-      this.providers = new DesktopProviders(dirname(store.root), (path, body, signal) =>
+    if (accountTools && account?.account.providers)
+      this.providers = new accountTools.DesktopProviders(dirname(store.root), (path, body, signal) =>
         account.request(path, body, signal),
       )
     this.tools = new Tools(store)
@@ -189,7 +190,9 @@ export class Controller {
     return providers?.usesApi ? this.catalog : this.publishProvider(value)
   }
   private apiAssistant(args: Record<string, unknown>, extractOnly = false) {
-    const providers = this.providers!
+    if (!accountTools || !this.providers) throw new Error('No saved provider is available.')
+    const { ApiEdit } = accountTools
+    const providers = this.providers
     if (providers.busy) throw new Error('Wait for the provider change to finish.')
     return this.job(
       extractOnly ? 'Reading editorial decisions' : 'Preparing your edit',

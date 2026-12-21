@@ -20,14 +20,15 @@ const desktop: Desktop = {
 }
 contextBridge.exposeInMainWorld('widixo', desktop)
 
-window.addEventListener('focus', () => {
-  if (!editorIdle()) return
-  void desktop
-    .invoke('desktop_check')
-    .then((token) => {
-      if (token) return desktop.invoke('desktop_apply', { token, idle: editorIdle() })
-    })
-    .catch(() => {
-      // Profile changes replace the renderer and cancel its pending refresh.
-    })
-})
+if (!__WIDIXO_LOCAL__)
+  window.addEventListener('focus', () => {
+    if (!editorIdle()) return
+    void desktop
+      .invoke('desktop_check')
+      .then((token) => {
+        if (token) return desktop.invoke('desktop_apply', { token, idle: editorIdle() })
+      })
+      .catch(() => {
+        // Profile changes replace the renderer and cancel its pending refresh.
+      })
+  })

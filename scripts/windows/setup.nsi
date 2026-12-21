@@ -3,22 +3,22 @@ RequestExecutionLevel user
 ManifestDPIAware true
 CRCCheck force
 SetCompressor zlib
-Name "Widixo"
-OutFile "Widixo-Setup-${VERSION}.exe"
-InstallDir "$LOCALAPPDATA\Programs\Widixo"
+Name "${PRODUCT}"
+OutFile "${SETUP}"
+InstallDir "$LOCALAPPDATA\Programs\${PRODUCT}"
 VIProductVersion "${VERSION}.0"
-VIAddVersionKey "ProductName" "Widixo"
-VIAddVersionKey "FileDescription" "Widixo Setup"
+VIAddVersionKey "ProductName" "${PRODUCT}"
+VIAddVersionKey "FileDescription" "${PRODUCT} Setup"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "Widixo contributors"
 
 !include "MUI2.nsh"
 !include "x64.nsh"
-!define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Widixo"
+!define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}"
 !define MUI_ICON "widixo.ico"
 !define MUI_UNICON "widixo.ico"
-!define MUI_FINISHPAGE_RUN "$INSTDIR\app\Widixo.exe"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\app\${PRODUCT}.exe"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -31,7 +31,7 @@ Var Backup
 
 Function .onInit
   ${IfNot} ${RunningX64}
-    MessageBox MB_ICONSTOP|MB_OK "Widixo requires 64-bit Windows." /SD IDOK
+    MessageBox MB_ICONSTOP|MB_OK "${PRODUCT} requires 64-bit Windows." /SD IDOK
     Abort
   ${EndIf}
   SetRegView 64
@@ -58,13 +58,13 @@ Function .onInstFailed
   Call Cleanup
 FunctionEnd
 
-Section "Widixo"
+Section "${PRODUCT}"
   ; Never replace another program's files or an unregistered installation.
   ${If} ${FileExists} "$INSTDIR\app\*.*"
     ReadRegStr $0 HKCU "${KEY}" "InstallLocation"
     ${If} $0 != $INSTDIR
     ${OrIfNot} ${FileExists} "$INSTDIR\app\Uninstall.exe"
-      MessageBox MB_ICONSTOP|MB_OK "The Widixo application folder is already in use." /SD IDOK
+      MessageBox MB_ICONSTOP|MB_OK "The ${PRODUCT} application folder is already in use." /SD IDOK
       Abort
     ${EndIf}
   ${EndIf}
@@ -76,7 +76,7 @@ Section "Widixo"
   IfErrors failed
   Delete "$Stage"
   SetOutPath "$Stage"
-  File /r "Widixo\*"
+  File /r "${PRODUCT}\*"
   WriteUninstaller "$Stage\Uninstall.exe"
   IfErrors failed
 
@@ -84,10 +84,10 @@ Section "Widixo"
   DetailPrint "Preparing yt-dlp, FFmpeg and FFprobe..."
   prepare:
     ClearErrors
-    ExecWait '"$Stage\Widixo.exe" --prepare-tools' $0
+    ExecWait '"$Stage\${PRODUCT}.exe" --prepare-tools' $0
     ${If} ${Errors}
     ${OrIf} $0 != 0
-      MessageBox MB_ICONEXCLAMATION|MB_RETRYCANCEL "Widixo couldn't download or verify the media tools. Check your connection and try again." /SD IDCANCEL IDRETRY prepare
+      MessageBox MB_ICONEXCLAMATION|MB_RETRYCANCEL "${PRODUCT} couldn't download or verify the media tools. Check your connection and try again." /SD IDCANCEL IDRETRY prepare
       Call Cleanup
       Abort
     ${EndIf}
@@ -109,22 +109,22 @@ Section "Widixo"
   ${EndIf}
   StrCpy $Stage ""
 
-  WriteRegStr HKCU "${KEY}" "DisplayName" "Widixo"
+  WriteRegStr HKCU "${KEY}" "DisplayName" "${PRODUCT}"
   WriteRegStr HKCU "${KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${KEY}" "Publisher" "Widixo"
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\app\Widixo.exe"
+  WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\app\${PRODUCT}.exe"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\app\Uninstall.exe"'
   WriteRegStr HKCU "${KEY}" "QuietUninstallString" '"$INSTDIR\app\Uninstall.exe" /S'
   WriteRegDWORD HKCU "${KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${KEY}" "NoRepair" 1
-  CreateDirectory "$SMPROGRAMS\Widixo"
-  ${IfNot} ${FileExists} "$SMPROGRAMS\Widixo\Widixo.lnk"
-    CreateShortcut "$SMPROGRAMS\Widixo\Widixo.lnk" "$INSTDIR\app\Widixo.exe"
+  CreateDirectory "$SMPROGRAMS\${PRODUCT}"
+  ${IfNot} ${FileExists} "$SMPROGRAMS\${PRODUCT}\${PRODUCT}.lnk"
+    CreateShortcut "$SMPROGRAMS\${PRODUCT}\${PRODUCT}.lnk" "$INSTDIR\app\${PRODUCT}.exe"
     WriteRegDWORD HKCU "${KEY}" "StartMenuShortcut" 1
   ${EndIf}
-  ${IfNot} ${FileExists} "$DESKTOP\Widixo.lnk"
-    CreateShortcut "$DESKTOP\Widixo.lnk" "$INSTDIR\app\Widixo.exe"
+  ${IfNot} ${FileExists} "$DESKTOP\${PRODUCT}.lnk"
+    CreateShortcut "$DESKTOP\${PRODUCT}.lnk" "$INSTDIR\app\${PRODUCT}.exe"
     WriteRegDWORD HKCU "${KEY}" "DesktopShortcut" 1
   ${EndIf}
 
@@ -136,7 +136,7 @@ Section "Widixo"
   ${EndIf}
   Goto done
   failed:
-    MessageBox MB_ICONSTOP|MB_OK "Close Widixo and check that the application folder is writable, then try again." /SD IDOK
+    MessageBox MB_ICONSTOP|MB_OK "Close ${PRODUCT} and check that the application folder is writable, then try again." /SD IDOK
     Call Cleanup
     Abort
   done:
@@ -151,12 +151,12 @@ Section "Uninstall"
   ${If} "$0\app" == $INSTDIR
     ReadRegDWORD $1 HKCU "${KEY}" "StartMenuShortcut"
     ${If} $1 == 1
-      Delete "$SMPROGRAMS\Widixo\Widixo.lnk"
-      RMDir "$SMPROGRAMS\Widixo"
+      Delete "$SMPROGRAMS\${PRODUCT}\${PRODUCT}.lnk"
+      RMDir "$SMPROGRAMS\${PRODUCT}"
     ${EndIf}
     ReadRegDWORD $1 HKCU "${KEY}" "DesktopShortcut"
     ${If} $1 == 1
-      Delete "$DESKTOP\Widixo.lnk"
+      Delete "$DESKTOP\${PRODUCT}.lnk"
     ${EndIf}
     DeleteRegKey HKCU "${KEY}"
   ${EndIf}

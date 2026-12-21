@@ -28,10 +28,10 @@ async function prepareCompiler(stage) {
   return resolve(stage, 'nsis-bundle/windows')
 }
 
-async function prepareSetup(stage, version) {
-  const root = join(stage, 'Widixo')
+async function prepareRemoval(stage, version, productName) {
+  const root = join(stage, productName)
   const pkg = JSON.parse(await readFile(join(root, 'resources/app/package.json'), 'utf8'))
-  if (pkg.version !== version || pkg.name !== '@widixo/desktop')
+  if (pkg.version !== version || pkg.name !== '@widixo/desktop' || pkg.productName !== productName)
     throw new Error('Unexpected standalone build metadata.')
 
   // Remotion requires its private compositor binaries even when the user has FFmpeg.
@@ -57,6 +57,7 @@ async function prepareSetup(stage, version) {
       if (entry.name === 'chrome-headless-shell.exe') directories.add(join(dirname(file), 'locales'))
     }
   }
+  if (!files.includes(productName + '.exe')) throw new Error('Missing launcher for ' + productName)
   const removal = [
     ...files.map((file) => 'Delete "$INSTDIR\\' + file + '"'),
     ...Array.from(directories)
@@ -65,6 +66,12 @@ async function prepareSetup(stage, version) {
       .map((dir) => 'RMDir "$INSTDIR\\' + dir + '"'),
   ]
   await writeFile(join(stage, 'remove.nsh'), removal.join('\n'))
+}
+
+export async function buildDownloads(stage, version, editions) {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Expected a numeric Widixo release.')
+  const run = { cwd: stage, windowsHide: true, stdio: 'inherit' }
+  const compiler = await prepareCompiler(stage)
   await copyFile(new URL('./setup.nsi', import.meta.url), join(stage, 'setup.nsi'))
   const svg = await readFile('node_modules/@widixo/core/assets/icon.svg')
   const icon = new Data.IconFile()
@@ -73,22 +80,22 @@ async function prepareSetup(stage, version) {
     icon.icons.push({ data: Data.RawIconItem.from(png, size, size, 32) })
   }
   await writeFile(join(stage, 'widixo.ico'), Buffer.from(icon.generate()))
-}
 
-export async function buildDownloads(stage, version) {
-  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Expected a numeric Widixo release.')
-  const portable = 'Widixo-Portable-' + version + '.zip'
-  const setup = 'Widixo-Setup-' + version + '.exe'
-  const run = { cwd: stage, windowsHide: true, stdio: 'inherit' }
-  await prepareSetup(stage, version)
-  const compiler = await prepareCompiler(stage)
-  execFileSync(join(compiler, 'makensis.exe'), ['/V2', '/DVERSION=' + version, 'setup.nsi'], {
-    ...run,
-    env: { ...process.env, NSISDIR: compiler },
-  })
-  execFileSync('7z.exe', ['a', '-tzip', '-bso0', '-bsp0', portable, 'Widixo'], run)
-  execFileSync('7z.exe', ['t', '-bso0', '-bsp0', portable], run)
-  for (const name of [setup, portable]) {
+  const downloads = []
+  for (const { edition, productName } of editions) {
+    const setup = `Widixo-${edition}-Setup-${version}.exe`
+    const portable = `Widixo-${edition}-Portable-${version}.zip`
+    await prepareRemoval(stage, version, productName)
+    const flags = ['/V2', '/DVERSION=' + version, '/DPRODUCT=' + productName, '/DSETUP=' + setup]
+    execFileSync(join(compiler, 'makensis.exe'), [...flags, 'setup.nsi'], {
+      ...run,
+      env: { ...process.env, NSISDIR: compiler },
+    })
+    execFileSync('7z.exe', ['a', '-tzip', '-bso0', '-bsp0', portable, productName], run)
+    execFileSync('7z.exe', ['t', '-bso0', '-bsp0', portable], run)
+    downloads.push(setup, portable)
+  }
+  for (const name of downloads) {
     const target = join(dirname(stage), name)
     await rename(join(stage, name), target)
     console.log('Built ' + target)
