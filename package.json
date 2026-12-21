@@ -1,6 +1,6 @@
 {
   "name": "@widixo/desktop",
-  "version": "0.10.20",
+  "version": "0.10.21",
   "description": "Widixo native video editor and companion host",
   "private": true,
   "license": "MIT",

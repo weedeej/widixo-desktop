@@ -9,7 +9,7 @@ import { Store } from '../store'
 import { validateContext } from '../perception/coverage'
 import { SourceContext } from '../perception/context'
 import type { Annotated } from '../perception/moments'
-import { accountOrigin, authorize, Conflict, type Snapshot } from './client'
+import { AccountClient, accountOrigin, authorize, Conflict, type Snapshot } from './client'
 import { AccountDocuments } from './documents'
 
 class Service {
@@ -106,6 +106,53 @@ test('signed observations and draft evidence follow exact originals across devic
   assert.equal((await recall()).data.total, 0)
   await assert.rejects(validate(), /Missing reviewed context/)
   await docs.flush()
+})
+
+test('Desktop defaults to the new Widixo domain and still accepts explicit account services', (t) => {
+  const previous = process.env.WIDIXO_ACCOUNT_ORIGIN
+  t.after(() => {
+    if (previous === undefined) delete process.env.WIDIXO_ACCOUNT_ORIGIN
+    else process.env.WIDIXO_ACCOUNT_ORIGIN = previous
+  })
+  delete process.env.WIDIXO_ACCOUNT_ORIGIN
+  assert.equal(accountOrigin(), 'https://widixo.weedeej.dev')
+  process.env.WIDIXO_ACCOUNT_ORIGIN = ''
+  assert.equal(accountOrigin(), 'https://widixo.weedeej.dev')
+  process.env.WIDIXO_ACCOUNT_ORIGIN = 'https://studio.example.org'
+  assert.equal(accountOrigin(), 'https://studio.example.org')
+})
+
+test('the new domain keeps local project data for the same account but requires a fresh sign-in', async (t) => {
+  const old = 'https://widixo.a2aletheia.com'
+  const current = 'https://widixo.weedeej.dev'
+  const { open } = projects(t)
+  const id = 'a'.repeat(64)
+  const cookie = 'cutline_account_1=' + 'b'.repeat(64)
+  const saved = { origin: old, cookie, id }
+  let accountId = id
+  const requests = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ ok: true, value: { accountId, view: 'c'.repeat(32), email: 'test@example.org' } }),
+  )
+  await assert.rejects(AccountClient.resume(current, saved))
+  assert.equal(requests.mock.callCount(), 0)
+
+  const before = await AccountClient.resume(old, saved)
+  const first = open(before.key)
+  first.store.configure({ model: 'device-only' })
+  await first.docs.flush()
+
+  const reopen = async (origin: string) => {
+    const client = await AccountClient.resume(origin, {
+      origin,
+      cookie: 'cutline_account_2=' + 'd'.repeat(64),
+      id: accountId,
+    })
+    return open(client.key).store.settings.model
+  }
+  assert.equal(await reopen(current), 'device-only')
+  assert.notEqual(await reopen('https://studio.example.org'), 'device-only')
+  accountId = 'e'.repeat(64)
+  assert.notEqual(await reopen(current), 'device-only')
 })
 
 test('browser handoff requires the expected state and origin and only exchanges an opaque code', async (t) => {

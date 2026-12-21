@@ -39,9 +39,9 @@ export class Conflict extends Error {
   }
 }
 
-export function accountOrigin(
-  value = process.env.WIDIXO_ACCOUNT_ORIGIN || 'https://widixo.a2aletheia.com',
-) {
+const defaultOrigin = 'https://widixo.weedeej.dev'
+
+export function accountOrigin(value = process.env.WIDIXO_ACCOUNT_ORIGIN || defaultOrigin) {
   const url = URL.parse(value)
   if (
     !url ||
@@ -142,8 +142,11 @@ export class AccountClient implements Cloud {
     return this.user
   }
   get key() {
+    // Both production names serve the same accounts. Keep the original directory
+    // for media links and pending edits, but never reuse a cookie on another host.
+    const profileOrigin = this.origin === defaultOrigin ? 'https://widixo.a2aletheia.com' : this.origin
     return createHash('sha256')
-      .update(this.origin + '\0' + this.account.accountId)
+      .update(profileOrigin + '\0' + this.account.accountId)
       .digest('hex')
   }
   get credential() {
