@@ -3,7 +3,7 @@
   "version": "0.10.19",
   "description": "Widixo native video editor and companion host",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/weedeej/widixo-desktop.git"

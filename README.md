@@ -278,3 +278,7 @@ To build the optional kit, check out the matching [widixo-companion](https://git
 Standard opens existing Cutline profiles in place, keeping their projects, pairings and credentials. Local starts with its own profile. Upgrading from an older launcher may require choosing the new host release folder once. The older internal executable name and update identifiers remain valid for signed updates.
 
 [Shared core](https://github.com/weedeej/widixo-core) owns the editing model, creative templates, project history, editor UI and common scene layout. [Host tools](src/main/tools.ts) add local analysis and rendering. [Assistant instructions](src/main/codex/instructions.ts) and [the turn loop](src/main/codex/agent.ts) run on the host.
+
+## License
+
+The [MIT license](LICENSE) covers Widixo Desktop’s original code. Third-party dependencies and assets retain their own licenses.
