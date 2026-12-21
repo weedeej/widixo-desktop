@@ -2,11 +2,10 @@ import { createHash, randomBytes, X509Certificate } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createServer, type Server } from 'node:https'
-import { basename, join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { CompanionStatus } from '@widixo/core/shared/bridge'
 import { webIdentity, type WebIdentity } from './web-certificate'
 
-const dist = basename(__dirname) === 'dist' ? __dirname : resolve(__dirname, '../../../dist')
 const resources = new Map([
   ['index.html', 'text/html; charset=utf-8'],
   ['offline.html', 'text/html; charset=utf-8'],
@@ -57,12 +56,12 @@ function refuse(res: ServerResponse, status: number, error: string) {
 
 // The only web-accessible files are the installation resources and compiled
 // editor assets. In particular there is no generic path, file or update route.
-async function resource(path: string, req: IncomingMessage, res: ServerResponse) {
+async function resource(root: string, path: string, req: IncomingMessage, res: ServerResponse) {
   const name = path === '/' ? 'index.html' : path.slice(1)
   const asset = /^assets\/[\w.-]+\.(js|css|woff2|png|svg)$/.exec(name)
   const mime = asset ? assetTypes.get(asset[1]) : resources.get(name)
   if (!mime) return refuse(res, 404, 'Page unavailable.')
-  const bytes = await readFile(join(dist, asset ? 'ui' : 'web', name)).catch(() => undefined)
+  const bytes = await readFile(join(root, asset ? 'ui' : 'web', name)).catch(() => undefined)
   if (!bytes) return refuse(res, 404, 'Page unavailable.')
   res.setHeader('Content-Security-Policy', policy)
   res.writeHead(200, {
@@ -104,6 +103,7 @@ export class WebServer {
   private identity?: WebIdentity
   private stopped = false
   status?: NonNullable<CompanionStatus['web']>
+  constructor(private readonly root: string) {}
 
   async start(ip: string, port: number, directory: string, api: API, failed: () => void) {
     const externalUrl = proxyOrigin()
@@ -195,7 +195,7 @@ export class WebServer {
     const media = get && /^\/media\/[a-f0-9]{64}$/.test(path)
     if (!media && !routes.has(method + ' ' + path)) {
       if (!get) return refuse(res, 405, 'Method not allowed.')
-      return resource(path, req, res)
+      return resource(this.root, path, req, res)
     }
     const origin = req.headers.origin
     const site = req.headers['sec-fetch-site']

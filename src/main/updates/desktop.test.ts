@@ -133,7 +133,9 @@ test('phone delivery serves only signed interface digests and the advertised com
   const page = describe('index.html', 'Widixo')
   const apk = describe('companion.apk', 'package')
   await mkdir(join(root, 'ui'))
-  await writeFile(join(root, 'ui', 'index.html'), 'Widixo')
+  await writeFile(join(root, 'ui', 'index.html'), 'Desktop')
+  await mkdir(join(root, 'companion', 'ui'), { recursive: true })
+  await writeFile(join(root, 'companion', 'ui', 'index.html'), 'Widixo')
   await writeFile(join(root, 'companion.apk'), 'package')
   await writeFile(join(root, 'web-key.der'), publicKey.export({ format: 'der', type: 'spki' }))
   const data = signed({

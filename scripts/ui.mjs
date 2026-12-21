@@ -1,10 +1,14 @@
 import { build } from 'vite'
+import pkg from '../package.json' with { type: 'json' }
 
 export async function buildUI(outDir, { cloud = false } = {}) {
   await build({
     root: 'src/ui',
     esbuild: { jsx: 'automatic' },
-    define: { __WIDIXO_CLOUD__: JSON.stringify(cloud) },
+    define: {
+      __WIDIXO_CLOUD__: JSON.stringify(cloud),
+      __WIDIXO_VERSION__: JSON.stringify(pkg.version),
+    },
     base: './',
     resolve: { dedupe: ['react', 'react-dom', 'remotion', 'zod'] },
     build: {

@@ -1,8 +1,10 @@
-// npm run build && npm run test:web. Requires FFmpeg and Chrome (or a
-// Playwright Chromium installation with H.264 support). No account is used.
+// Build the sibling client or set WIDIXO_TEST_COMPANION_ROOT to a kit's dist/companion.
+// Run npx tsx --test scripts/test-web.ts.
+// Requires FFmpeg and Chrome or Playwright Chromium with H.264 support. No account is used.
 import assert from 'node:assert/strict'
 import { createHash, X509Certificate } from 'node:crypto'
 import { once } from 'node:events'
+import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -15,6 +17,25 @@ import { chromium, type Locator, type Page } from 'playwright-core'
 import { Controller } from '../src/main/controller'
 import { run } from '../src/main/process'
 import { Store } from '../src/main/store'
+import { phoneManifest, readKey, signedFile } from '../src/main/updates/manifests'
+
+const companionRoot = resolve(
+  process.env.WIDIXO_TEST_COMPANION_ROOT || join(__dirname, '../../widixo-companion/dist'),
+)
+
+async function companionVersion(): Promise<string> {
+  const manifest = join(companionRoot, '..', 'companion-update.json')
+  if (existsSync(manifest)) {
+    const key = await readKey(join(companionRoot, '..', 'web-key.der'))
+    return phoneManifest.parse((await signedFile(manifest, key)).body).version
+  }
+  const pkg = join(companionRoot, '..', 'package.json')
+  if (existsSync(pkg)) {
+    const client = JSON.parse(await readFile(pkg, 'utf8'))
+    if (client.name === '@widixo/companion') return client.version
+  }
+  return JSON.parse(await readFile(join(companionRoot, 'android.json'), 'utf8')).version
+}
 
 async function digest(path: string) {
   return createHash('sha256')
@@ -412,7 +433,7 @@ test(
         },
       },
     } as unknown as BrowserWindow
-    const controller = new Controller(store, window)
+    const controller = new Controller(store, window, undefined, companionRoot)
     const host = controller.companion
     try {
       const program = resolve(__dirname, 'fixtures/listed-tools.cjs')
@@ -459,10 +480,14 @@ test(
         const code = await page.getByText(/^[0-9A-F]{5}\s*[0-9A-F]{5}$/i).innerText()
         await host.decide(code.replace(/\s/g, ''), true)
         await page.getByRole('button', { name: /^Settings/ }).click()
+        const version = page
+          .getByRole('dialog', { name: 'Settings', exact: true })
+          .getByText('v' + (await companionVersion()), { exact: true })
         for (const theme of ['Dark', 'Light']) {
           await category.selectOption({ label: 'Appearance' })
           await button(theme).click()
           await page.getByRole('button', { name: theme, exact: true, pressed: true }).waitFor()
+          await version.waitFor({ state: 'visible' })
           await category.selectOption({ label: 'MCP servers' })
           await button('Add server').click()
           await page.getByRole('switch', { name: 'Custom headers' }).click()
@@ -547,7 +572,12 @@ test(
     const root = await mkdtemp(join(tmpdir(), 'cutline-web-'))
     const store = new Store(join(root, 'projects'))
     store.configure({ linked: false })
-    const controller = new Controller(store, { isDestroyed: () => true } as BrowserWindow)
+    const controller = new Controller(
+      store,
+      { isDestroyed: () => true } as BrowserWindow,
+      undefined,
+      companionRoot,
+    )
     const host = controller.companion
     let page: Page | undefined
     try {

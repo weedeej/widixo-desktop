@@ -109,6 +109,7 @@ export class Controller {
     readonly store: Store,
     readonly window: BrowserWindow,
     account?: Pick<AccountClient, 'request'> & { account: { providers?: boolean } },
+    companionRoot?: string,
   ) {
     if (account?.account.providers)
       this.providers = new DesktopProviders(dirname(store.root), (path, body, signal) =>
@@ -119,6 +120,7 @@ export class Controller {
     this.companion = new CompanionHost(
       this,
       store.documents ? new Trust(join(dirname(store.root), 'companion.dat')) : undefined,
+      companionRoot,
     )
     void this.companion.restore()
     store.onChange = (value) => this.emit({ type: 'state', value })

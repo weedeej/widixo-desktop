@@ -16,7 +16,7 @@ export function updateServer(dist: string) {
     const items = new Map<string, { file: string; size: number }>()
     for (const entry of files)
       items.set('/updates/files/' + entry.sha256, {
-        file: join(dist, 'ui', entry.path),
+        file: join(dist, 'companion', 'ui', entry.path),
         size: entry.size,
       })
     if (apk) items.set('/updates/apk', { file: join(dist, 'companion.apk'), size: apk.size })

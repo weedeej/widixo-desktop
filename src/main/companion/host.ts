@@ -1,5 +1,5 @@
 import { createHash, randomBytes, X509Certificate } from 'node:crypto'
-import { createWriteStream } from 'node:fs'
+import { createWriteStream, existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rmdir, unlink } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createServer, type Server } from 'node:https'
@@ -145,6 +145,7 @@ function send(res: ServerResponse, value: unknown, status = 200) {
 export class CompanionHost {
   private server?: Server
   private web?: WebServer
+  private readonly webRoot?: string
   private address?: string
   private adapter?: { ip: string; label: string }
   private credentials?: ReturnType<typeof identity>
@@ -159,7 +160,14 @@ export class CompanionHost {
   constructor(
     private controller: Controller,
     private trust = new Trust(),
-  ) {}
+    companionRoot = join(__dirname, 'companion'),
+  ) {
+    if (
+      existsSync(join(companionRoot, 'web', 'index.html')) &&
+      existsSync(join(companionRoot, 'ui', 'assets'))
+    )
+      this.webRoot = companionRoot
+  }
   get busy() {
     return this.uploading || this.downloads > 0
   }
@@ -168,6 +176,7 @@ export class CompanionHost {
     return {
       interfaces: interfaces(),
       address: this.address,
+      webAvailable: !!this.webRoot,
       web: this.web?.status,
       pending: pending && { name: pending.name, code: pending.code },
       connected: this.session?.name,
@@ -197,7 +206,7 @@ export class CompanionHost {
     }
     try {
       await this.start(saved.ip, port)
-      if (saved.web)
+      if (saved.web && this.webRoot)
         await this.startWeb().catch(() => {
           this.warning =
             'Android is available. Could not restart the web app. Check the web port and retry.'
@@ -265,8 +274,9 @@ export class CompanionHost {
   }
   async startWeb(port = 49462) {
     if (!this.adapter || !this.server || this.closed) throw new Error('Start the companion host first.')
+    if (!this.webRoot) throw new Error('This desktop build does not include the web companion.')
     if (this.web) throw new Error('The web app is already running.')
-    const web = (this.web = new WebServer())
+    const web = (this.web = new WebServer(this.webRoot))
     try {
       await web.start(
         this.adapter.ip,

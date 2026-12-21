@@ -1,6 +1,5 @@
 import { build as bundle } from 'esbuild'
 import { buildUI } from './ui.mjs'
-import { buildWeb } from '@widixo/companion/web'
 import { spawn } from 'node:child_process'
 import electron from 'electron'
 import { cp, readFile, writeFile, rm } from 'node:fs/promises'
@@ -8,12 +7,12 @@ import { existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { Resvg } from '@resvg/resvg-js'
 import { prepareReleaseKey } from './release-key.mjs'
-import { copyAssets } from './desktop-assets.mjs'
+import { clearCompanion, copyAssets } from './desktop-assets.mjs'
 import './production.mjs'
 
 await prepareReleaseKey()
+await clearCompanion('dist')
 await buildUI('../../dist/ui')
-await buildWeb()
 await bundle({
   entryPoints: { main: 'src/main/index.ts', preload: 'src/main/preload.ts' },
   external: ['electron'],

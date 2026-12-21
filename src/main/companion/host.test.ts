@@ -2,7 +2,7 @@ import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, X509Certificate } from 'node:crypto'
 import { request } from 'node:https'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { checkServerIdentity, type TLSSocket } from 'node:tls'
@@ -23,14 +23,20 @@ async function desktop(
   t: TestContext,
   remember = false,
   account?: ConstructorParameters<typeof Controller>[2],
+  companionRoot?: string,
 ) {
   const root = await mkdtemp(join(tmpdir(), 'cutline-phone-'))
   const store = new Store(join(root, 'projects'))
-  const controller = new Controller(store, { isDestroyed: () => true } as BrowserWindow, account)
+  const controller = new Controller(
+    store,
+    { isDestroyed: () => true } as BrowserWindow,
+    account,
+    companionRoot,
+  )
   // Node has no OS keyring. Give each encrypted record an opaque handle and
   // keep the corresponding cleartext in memory for the duration of this test.
   const records = new Map<string, string>()
-  const open = () =>
+  const open = (client = companionRoot) =>
     new CompanionHost(
       controller,
       new Trust(join(root, 'companion.dat'), {
@@ -45,11 +51,12 @@ async function desktop(
           shouldReEncrypt: false,
         }),
       }),
+      client,
     )
   let host = remember ? open() : controller.companion
-  const restart = async () => {
+  const restart = async (client = companionRoot) => {
     host.dispose()
-    host = open()
+    host = open(client)
     await host.restore(0)
     return host
   }
@@ -101,6 +108,19 @@ async function desktop(
   const projectId = store.project.id
   const command = (tool: string, args = {}) => send('/command', { tool, args, projectId })
   return { store, send, command, pair, host, projectId, controller, restart, token, records }
+}
+
+async function webDesktop(t: TestContext, remember = false) {
+  const dist = await mkdtemp(join(tmpdir(), 'widixo-web-'))
+  t.after(() => rm(dist, { recursive: true, force: true, maxRetries: 3 }))
+  const client = join(dist, 'companion')
+  await mkdir(join(client, 'web'), { recursive: true })
+  await mkdir(join(client, 'ui', 'assets'), { recursive: true })
+  await mkdir(join(dist, 'ui', 'assets'), { recursive: true })
+  await writeFile(join(client, 'web', 'index.html'), '<script src="/assets/pair.js"></script>')
+  await writeFile(join(client, 'ui', 'assets', 'pair.js'), 'pair()')
+  await writeFile(join(dist, 'ui', 'assets', 'desktop.js'), 'desktop()')
+  return { ...(await desktop(t, remember, undefined, client)), standalone: join(dist, 'standalone') }
 }
 
 async function webClient(host: CompanionHost) {
@@ -184,8 +204,34 @@ function approvals(controller: Controller) {
   }
 }
 
+test('the host serves the companion PWA without exposing desktop assets', async (t) => {
+  const { host } = await webDesktop(t)
+  assert.equal(host.status.webAvailable, true)
+  const web = await webClient(host)
+  assert.match((await web.send('/')).text, /src="\/assets\/pair\.js"/)
+  assert.equal((await web.send('/assets/pair.js')).text, 'pair()')
+  assert.equal((await web.send('/assets/desktop.js')).status, 404)
+})
+
+test('standalone desktop restores Android pairing without a saved web listener or updates', async (t) => {
+  const { host, restart, standalone, send, command } = await webDesktop(t, true)
+  const phone = await send('/pair', { name: 'Trusted phone' })
+  await host.decide(phone.code, true, true)
+  await host.startWeb(0)
+  await host.startup(true)
+  assert.equal(host.status.startup?.web, true)
+  const restored = await restart(standalone)
+  assert.equal(restored.status.webAvailable, false)
+  assert.equal(restored.status.web, undefined)
+  assert.equal(restored.status.warning, undefined)
+  await assert.rejects(restored.startWeb(0), /does not include the web companion/)
+  assert.equal((await send('/status')).value().status, 'connected')
+  assert.equal((await send('/updates/manifest')).status, 404)
+  assert.equal((await command('state')).status, 200)
+})
+
 test('an external PWA pairs only on the configured HTTPS origin and uses a separate credential', async (t) => {
-  const { host, controller, projectId } = await desktop(t)
+  const { host, controller, projectId } = await webDesktop(t)
   const previous = process.env.WIDIXO_COMPANION_WEB_ORIGIN
   t.after(() => {
     if (previous === undefined) delete process.env.WIDIXO_COMPANION_WEB_ORIGIN
@@ -232,7 +278,7 @@ test('an external PWA pairs only on the configured HTTPS origin and uses a separ
 })
 
 test('the web listener requires same-origin requests and rejects Android credentials', async (t) => {
-  const { host, token, send, command, pair } = await desktop(t)
+  const { host, token, send, command, pair } = await webDesktop(t)
   await pair()
   const web = await webClient(host)
   const cookie = { ...web.api, Cookie: '__Host-cutline-' + web.port + '=' + token }
@@ -257,7 +303,7 @@ test('the web listener requires same-origin requests and rejects Android credent
 })
 
 test('web pairing, approval and revocation share an exclusive session with Android', async (t) => {
-  const { host, send, command, restart, projectId } = await desktop(t, true)
+  const { host, send, command, restart, projectId } = await webDesktop(t, true)
   const phone = await send('/pair', { name: 'Trusted phone' })
   await host.decide(phone.code, true, true)
   await host.startup(true)

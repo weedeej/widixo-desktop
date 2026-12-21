@@ -4,13 +4,13 @@
 
 A video editor with a persistent timeline, an editing assistant and deterministic rendering. You can change any cut in the inspector, undo it or restore a saved checkpoint.
 
-This repository contains the Windows host. Check out [widixo-core](https://github.com/weedeej/widixo-core) and [widixo-companion](https://github.com/weedeej/widixo-companion) beside it. The host builds the shared editor and paired web client from those npm packages. The [standalone web editor](https://github.com/weedeej/widixo-web) renders on the browser device.
+This repository contains the Windows editor and its pairing server. The only sibling checkout needed to build and run Desktop is [widixo-core](https://github.com/weedeej/widixo-core). An installed Android companion can connect to the standalone desktop. The optional [Companion kit](#develop) also includes the installable web app, Android APK and signed phone updates.
 
 ## Run
 
-On Windows, open the stable launcher at `release/Widixo-Desktop/Widixo.exe`. From a downloaded kit, extract everything into a writable folder and open the top-level Widixo launcher in the host folder. Keep its `versions` directory in place. FFmpeg and FFprobe must be on PATH. The release manifests carry Widixo's signature. Windows executables do not have an Authenticode certificate, so obtain the initial copy from a trusted source.
+On Windows, open `release/Widixo/Widixo.exe` for a standalone build or `release/Widixo-Desktop/Widixo.exe` for the installed kit. From a downloaded kit, extract everything into a writable folder and open the top-level Widixo launcher in the host folder. Keep its `versions` directory in place. FFmpeg and FFprobe must be on PATH. The release manifests carry Widixo's signature. Windows executables do not have an Authenticode certificate, so obtain the initial copy from a trusted source.
 
-To build from source, install Node.js 22.16+ and npm, then run these commands in the repo.
+To build from source, install Node.js 22.16+ and npm, check out Core at `../widixo-core`, then run these commands in the Desktop repo.
 
 ```powershell
 npm ci
@@ -149,7 +149,7 @@ Back up the private update key in `%USERPROFILE%\.cutline\signing\updates.pem` a
 
 ## Web companion (PWA)
 
-Use Widixo in a browser on another computer, tablet or phone. The Windows desktop hosts the editor on your network and does the processing. Keep it running while editing. Both companions share your active project. Only one companion can be connected at a time.
+Use the Companion kit to open Widixo in a browser on another computer, tablet or phone. The Windows desktop hosts the editor on your network and does the processing. Keep it running while editing. Both companions share your active project. Only one companion can be connected at a time.
 
 1. In **Settings → Companion devices** on Windows, choose the adapter on your trusted private network. Click **Start host**, then **Start web app**. The browser uses HTTPS on port 49462. The Android app keeps its own connection on port 49461. Keep both ports off the public internet. The loopback address works on this computer only.
 2. For the local web address, choose **Save certificate** and transfer the public `.cer` file privately to the device. Open **How to trust it**. Check the SHA-256 fingerprint against the desktop before trusting it. A trusted root affects the device's security. If you cannot verify the file, or if a browser warning remains, stop and check the address and certificate. For a configured proxy, follow [External hosts](#external-hosts).
@@ -183,9 +183,9 @@ Widixo generates a certificate for the selected IP, discards the issuer's privat
 
 ## Android companion
 
-On 0.6.0 or newer, update the desktop and reconnect the phone. The existing APK receives the signed editor automatically. For a first install or a pre-0.6.0 build, install `../widixo-companion/release/Widixo-Companion.apk`. Close the previous Windows host, use the stable launcher, then open **Settings → Companion devices**. Choose your Wi-Fi adapter, select **Start host**, and enter the displayed Android address on the phone. If upgrading from a pre-0.6.0 host, forget its old pairing on the phone first. Compare the codes, then choose **Trust and connect** to remember this phone. Enable **Start this host when Widixo opens** for automatic reconnection on the same adapter and address.
+For a first install or a pre-0.6.0 build, install the APK from the Companion kit. Open **Settings → Companion devices** in Desktop. Choose your Wi-Fi adapter, select **Start host**, and enter the displayed Android address on the phone. If upgrading from a pre-0.6.0 host, forget its old pairing on the phone first. Compare the codes, then choose **Trust and connect** to remember this phone. Enable **Start this host when Widixo opens** for automatic reconnection on the same adapter and address.
 
-When the companion connects, it checks for a newer signed editor and retrieves changed assets from the host. Normal interface and editing updates require no APK installation. If a new native companion is needed, the phone offers it for your approval and Android confirms installation.
+With standalone Desktop, Android uses its installed or previously updated editor. When it connects to a kit host, it checks for a newer signed editor and retrieves changed assets from the host. Normal interface and editing updates require no APK installation. If a new native companion is needed, the phone offers it for your approval and Android confirms installation.
 
 Both screens share the active project. The computer stores uploads and runs Codex, analysis, preview generation and final renders. You can save finished exports to the phone. See [Android setup and build instructions](https://github.com/weedeej/widixo-companion/blob/main/android/README.md) for pairing, permissions, file locations and troubleshooting.
 
@@ -253,7 +253,9 @@ The question-mark button opens shortcuts and replays the skippable tour. Space t
 
 ## Develop
 
-Use matching revisions of all three repositories. Run `npm ci` again after changes to a sibling package. `npm run build` checks types and produces the editor, PWA and native render worker. `npm run package` builds the standalone Windows app. `npm run companion` builds Android and the signed host kit locally. Android upgrades use the existing key at `../widixo-companion/android/.signing/debug.jks` by default. Set `WIDIXO_ANDROID_KEYSTORE` only when the key is elsewhere.
+Run `npm ci` again after Core changes. `npm run build` checks types and produces the desktop editor and native render worker. `npm run package` builds the standalone Windows app.
+
+To build the optional kit, check out the matching [widixo-companion](https://github.com/weedeej/widixo-companion) release beside Desktop and Core. Set up Android there and run `npm ci` in Companion. From Desktop, run `npm run companion`. This builds both apps separately, then adds the compiled Companion editor, PWA and APK to the signed host. Both builds must use the same update signing key. Android upgrades use the existing key at `../widixo-companion/android/.signing/debug.jks` by default. Set `WIDIXO_ANDROID_KEYSTORE` only when the key is elsewhere.
 
 Fresh profiles use the Widixo app data folder. Existing Cutline profiles are opened in place, keeping their projects, pairings and credentials. `WIDIXO_HOME` overrides the path. Upgrading from an older launcher may require choosing the new host release folder once. The older internal executable name and update identifiers remain valid for signed updates.
 

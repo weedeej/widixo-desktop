@@ -30,7 +30,7 @@ export async function publish(installer, version) {
     throw new Error('Use major.minor.patch for a release.')
   const [major, minor, patch] = version.split('.').map(Number)
   const revision = major * 100000000 + minor * 10000 + patch
-  const { publicKey, signManifest } = await releaseKey()
+  const { publicKey, der, signManifest } = await releaseKey()
   const { cutline } = JSON.parse(await readFile('package.json', 'utf8'))
   const destination = join('release', 'Widixo-Host-' + version)
   if (existsSync(destination))
@@ -39,28 +39,30 @@ export async function publish(installer, version) {
     )
   const root = join(installer, 'versions', version)
   const dist = join(root, 'resources', 'app', 'dist')
-  const meta = JSON.parse(
-    await readFile(
-      '../widixo-companion/android/app/build/outputs/apk/sideload/output-metadata.json',
-      'utf8',
-    ),
-  )
-  const info = meta.elements[0]
+  const client = '../widixo-companion/dist'
+  const meta = JSON.parse(await readFile(join(client, 'android.json'), 'utf8'))
   if (
-    info.versionName !== version ||
+    meta.version !== version ||
     meta.applicationId !== 'com.cutline.companion' ||
-    info.versionCode !== cutline.androidVersionCode
+    meta.versionCode !== cutline.androidVersionCode ||
+    meta.bridge !== cutline.bridge ||
+    !der.equals(await readFile(join(client, 'web-key.der')))
   )
-    throw new Error('Rebuild the matching Widixo companion first.')
+    throw new Error('Rebuild the matching Widixo Companion with the same update signing key.')
+  // Android updates and the PWA share Companion's compiled editor. The Electron
+  // renderer stays private to the desktop and is never part of a phone update.
+  const companion = join(dist, 'companion')
+  for (const entry of ['ui', 'web'])
+    await cp(join(client, entry), join(companion, entry), { recursive: true })
   const apk = join(dist, 'companion.apk')
   await copyFile('../widixo-companion/release/Widixo-Companion-' + version + '.apk', apk)
-  const files = await inventory(join(dist, 'ui'))
+  const files = await inventory(join(companion, 'ui'))
   const phone = signManifest({
     schema: 1,
     version,
     revision,
     bridge: cutline.bridge,
-    apk: { versionCode: info.versionCode, version, ...(await describe(apk)) },
+    apk: { versionCode: meta.versionCode, version, ...(await describe(apk)) },
     files,
   })
   await writeLatest(join(dist, 'companion-update.json'), phone)
