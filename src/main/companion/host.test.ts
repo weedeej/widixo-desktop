@@ -874,7 +874,7 @@ test('an upload becomes a seekable project source and handles expire on project 
   assert.equal((await send('/media/' + otio.file)).status, 404)
 })
 
-test('a paired assistant waits for desktop approval before sending an HTTP request', async (t) => {
+test('a paired assistant follows desktop access settings when sending an HTTP request', async (t) => {
   const received: string[] = []
   const endpoint = createServer(async (req, res) => {
     let body = ''
@@ -938,6 +938,10 @@ test('a paired assistant waits for desktop approval before sending an HTTP reque
     requested = false
     return command('assist', { prompt: 'Post the requested data to the webhook.' })
   }
+  assert.equal((await review.withoutApproval(post())).status, 200)
+  assert.deepEqual(received, ['POST /hook ' + args.body])
+  received.length = 0
+  await controller.command('host_access', { mode: 'ask' })
   const response = await review.review(post(), async (action) => {
     assert.ok(action.detail.includes(args.url))
     assert.ok(action.detail.includes(args.body))

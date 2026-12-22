@@ -29,7 +29,7 @@ const compositionTools: ToolCatalog = {
   ...templateTools,
   render_composition: {
     description:
-      'Render a self-contained Remotion TSX entry with registerRoot and a matching composition ID after desktop review. Use enabled UI library imports and frame-driven motion. Preview by default, or set preview=false to add to Media.',
+      'Render a self-contained Remotion TSX entry with registerRoot and a matching composition ID under the desktop access setting. Use enabled UI library imports and frame-driven motion. Preview by default, or set preview=false to add to Media.',
     schema: composition,
   },
 }
@@ -68,24 +68,7 @@ export class ApiDesktopTools extends Tools implements ApiTools {
   ) {
     if (!this.context || this.extractOnly || !this.confirmHost)
       throw new Error('Start an editing assistant turn first.')
-    // The normal workspace prompts show the entire file before saving, then
-    // request render and import separately. API-generated code still needs
-    // explicit desktop review when Codex has full workspace access.
-    if (
-      this.store.settings.hostAccess === 'full' &&
-      !(await this.confirmHost(
-        {
-          title:
-            settings.preview === false
-              ? 'Save, run and import this API composition?'
-              : 'Save and run this API preview?',
-          detail: content,
-        },
-        signal,
-      ))
-    )
-      throw new Error('Desktop approval declined.')
-    signal.throwIfAborted()
+    // Workshop enforces the desktop access setting on save, render and import.
     const workshop = new Workshop(this)
     const entry = 'composition-' + randomUUID() + '.tsx'
     await workshop.execute('write_script', { path: entry, content }, signal)
@@ -224,6 +207,8 @@ export class ApiEdit {
           guidance,
           extractOnly,
           httpRequests: !extractOnly,
+          httpWavImport: !extractOnly,
+          fullAccess: store.settings.hostAccess === 'full',
           libraries,
           compositionTools: extractOnly ? undefined : compositionTools,
           createTools: (selection, extract) => {
@@ -235,7 +220,8 @@ export class ApiEdit {
             }
             return tools
           },
-          confirmApply: (pending) =>
+          confirmApply: async (pending) =>
+            store.settings.hostAccess === 'full' ||
             confirm({ title: 'Apply reviewed cut?', detail: store.project.name }, pending),
           acceptStory: (revision) => acceptStory(store, revision),
         })

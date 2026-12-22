@@ -1,14 +1,14 @@
 import { unlink } from 'node:fs/promises'
 import { dirname, extname } from 'node:path'
 import { z } from 'zod'
-import { httpRequestTool } from '@widixo/core/shared/http-request'
+import { desktopHttpRequestTool } from '@widixo/core/shared/http-request'
 import type { Result, Tools } from './tools'
 import { agentTools } from './codex/subagents'
 import { runSpecialists, specialistsTools } from './codex/specialists'
 import { reference, referenceTools } from './workshop/references'
 import { workshopTools } from './workshop/tools'
 import { importYoutube, searchYoutube, youtubeInput, youtubeSearchInput } from './youtube'
-import { downloadMedia } from './url-media'
+import { downloadMedia, mediaTimeout, type MediaSource } from './url-media'
 import { requestFromDesktop } from './http-request'
 
 export { Subagents } from './codex/subagents'
@@ -16,7 +16,7 @@ export { Workshop } from './workshop/tools'
 
 // Desktop hosts the CLI, local code execution and native network requests.
 export const assistantTools = {
-  http_request: httpRequestTool,
+  http_request: desktopHttpRequestTool,
   ...workshopTools,
   ...referenceTools,
   ...specialistsTools,
@@ -50,6 +50,26 @@ export const onlineTools = {
   },
 }
 
+async function importMedia(
+  tools: Tools,
+  source: MediaSource,
+  signal: AbortSignal,
+  progress: (fraction: number) => void,
+  name?: string,
+) {
+  const media = await downloadMedia(source, tools.store, signal, progress)
+  try {
+    signal.throwIfAborted()
+    if (name) media.name = name + extname(media.path)
+    tools.production.addGenerated(media)
+    return media
+  } catch (error) {
+    if (media.poster) await unlink(media.poster).catch(() => {})
+    await unlink(media.path).catch(() => {})
+    throw error
+  }
+}
+
 export async function execute(
   tools: Tools,
   key: string,
@@ -59,22 +79,32 @@ export async function execute(
 ): Promise<Result> {
   const { store, workshop, specialists } = tools
   if (key === 'http_request') {
-    if (!tools.context || !tools.confirmHost)
-      throw new Error('An active editing assistant and desktop approval are required.')
-    return requestFromDesktop(args, signal, tools.confirmHost)
+    const { confirmHost } = tools
+    if (!tools.context || !confirmHost)
+      throw new Error('An active desktop editing assistant is required.')
+    const projectId = store.project.id
+    return requestFromDesktop(
+      args,
+      signal,
+      async (action, pending) => store.settings.hostAccess === 'full' || confirmHost(action, pending),
+      {
+        mediaTimeout,
+        async importWav(wav, pending) {
+          if (store.project.id !== projectId) throw new Error('The project changed.')
+          const {
+            id: mediaId,
+            duration,
+            name,
+            hasAudio,
+          } = await importMedia(tools, { wav }, pending, progress)
+          return { mediaId, duration, kind: 'audio', name, hasAudio }
+        },
+      },
+    )
   }
   if (key === 'import_url') {
     if (!args.url || args.handle) throw new Error('Choose one direct media link.')
-    const media = await downloadMedia(args.url, store, signal, progress)
-    try {
-      signal.throwIfAborted()
-      if (args.name) media.name = args.name + extname(media.path)
-      tools.production.addGenerated(media)
-    } catch (error) {
-      if (media.poster) await unlink(media.poster).catch(() => {})
-      await unlink(media.path).catch(() => {})
-      throw error
-    }
+    const media = await importMedia(tools, args.url, signal, progress, args.name)
     const { id: mediaId, name, kind, duration, width, height, hasAudio } = media
     return {
       data: { mediaId, name, kind, duration, width, height, hasAudio, activity: 'Imported ' + name },

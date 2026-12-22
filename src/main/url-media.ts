@@ -4,8 +4,9 @@ import { mkdir, mkdtemp, rename, rm, unlink } from 'node:fs/promises'
 import type { IncomingMessage } from 'node:http'
 import https from 'node:https'
 import { basename, join } from 'node:path'
-import { Transform } from 'node:stream'
+import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import type { ReadableStream } from 'node:stream/web'
 import type { Media } from '@widixo/core/shared/model'
 import { checkedLookup, parseAddress } from './network-address'
 import { probeMedia } from './perception'
@@ -13,6 +14,10 @@ import { run } from './process'
 import type { Store } from './store'
 
 const mediaLimit = 8 * 1024 ** 3
+export const mediaTimeout = 15 * 60_000
+// An HTTP tool response is consumed directly. Reopening its URL could repeat
+// a billable POST or fetch different audio, and would lose the approved body.
+export type MediaSource = string | { wav: Response }
 const publicLink = 'Choose a direct, public HTTPS media link without embedded credentials.'
 const tooLarge = 'File exceeds 8 GiB.'
 class ImportError extends Error {}
@@ -50,13 +55,25 @@ async function openMedia(input: string, signal: AbortSignal) {
 }
 
 async function transfer(
-  input: string,
+  input: MediaSource,
   file: string,
   signal: AbortSignal,
   progress: (fraction: number) => void,
 ) {
-  const response = await openMedia(input, signal)
-  const length = Number(response.headers['content-length'])
+  let response: Readable
+  let length: number
+  if (typeof input === 'string') {
+    const incoming = await openMedia(input, signal)
+    response = incoming
+    length = Number(incoming.headers['content-length'])
+  } else {
+    const { body, headers } = input.wav
+    if (!body) throw new ImportError('Empty WAV response.')
+    response = Readable.fromWeb(body as ReadableStream<Uint8Array>)
+    // Fetch decodes compressed bodies. The transfer cap still applies to the
+    // decoded bytes, but the wire length is not their expected file size.
+    length = headers.has('content-encoding') ? NaN : Number(headers.get('content-length') ?? NaN)
+  }
   if (length > mediaLimit) {
     response.destroy()
     throw new ImportError(tooLarge)
@@ -105,7 +122,7 @@ const formats = [
   'ogg',
   'flac',
 ]
-async function mediaExtension(file: string, signal: AbortSignal) {
+async function mediaExtension(file: string, signal: AbortSignal, wavOnly: boolean) {
   const info = await run(
     'ffprobe',
     [
@@ -114,7 +131,7 @@ async function mediaExtension(file: string, signal: AbortSignal) {
       '-protocol_whitelist',
       'file',
       '-format_whitelist',
-      formats.join(','),
+      wavOnly ? 'wav' : formats.join(','),
       '-show_entries',
       'format=format_name:format_tags=major_brand:stream=codec_type,codec_name:stream_disposition=attached_pic',
       '-of',
@@ -133,7 +150,7 @@ async function mediaExtension(file: string, signal: AbortSignal) {
   } = JSON.parse(info.toString())
   const video = streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic)
   const name = format.format_name.split(',')[0]
-  if (!formats.includes(name)) throw new Error('Unsupported container')
+  if (wavOnly ? name !== 'wav' : !formats.includes(name)) throw new Error('Unsupported container')
   switch (name) {
     case 'mov': {
       const brand = format.tags?.major_brand?.trim()
@@ -159,7 +176,7 @@ async function mediaExtension(file: string, signal: AbortSignal) {
 }
 
 export async function downloadMedia(
-  url: string,
+  source: MediaSource,
   store: Store,
   signal: AbortSignal,
   progress: (fraction: number) => void,
@@ -172,17 +189,20 @@ export async function downloadMedia(
   const partial = join(work, 'media.part')
   let file: string | undefined
   let poster: string | undefined
-  const timeout = AbortSignal.any([signal, AbortSignal.timeout(15 * 60_000)])
+  const wavOnly = typeof source !== 'string'
+  const timeout = wavOnly ? signal : AbortSignal.any([signal, AbortSignal.timeout(mediaTimeout)])
   let downloaded = false
   try {
-    await transfer(url, partial, timeout, progress)
+    await transfer(source, partial, timeout, progress)
     downloaded = true
-    const extension = await mediaExtension(partial, timeout)
+    const extension = await mediaExtension(partial, timeout, wavOnly)
     const output = join(dir, randomUUID() + '.' + extension)
     await rename(partial, output)
     file = output
     // Stage the poster here so a failed audio decode cannot orphan it in the cache.
     const media = await probeMedia(file, work, timeout)
+    if (wavOnly && (media.kind !== 'audio' || !media.hasAudio))
+      throw new ImportError('Expected WAV audio.')
     if (media.poster) {
       const cached = join(store.cache, basename(media.poster))
       await rename(media.poster, cached)

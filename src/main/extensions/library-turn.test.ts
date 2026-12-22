@@ -9,6 +9,7 @@ import { ApiDesktopTools, ApiEdit } from '../accounts/api-edit'
 import { DesktopProviders } from '../accounts/providers'
 import { Store } from '../store'
 import { Tools } from '../tools'
+import { Engine } from '../workshop/engine'
 import { Extensions } from './index'
 import { LiveExtensions } from './updates'
 
@@ -129,7 +130,7 @@ test('Desktop API edits receive enabled versions and can update templates with n
   assert.equal(store.directions[0].version, 2)
 })
 
-test('an API composition requires the whole TSX entry to be approved on Desktop even with full access', async (t) => {
+test('an API composition requires the whole TSX entry in Request approval mode', async (t) => {
   const { store } = await profile(t)
   const content = 'import React from "react"\n// Complete generated code for review'
   const command = { tool: 'render_composition', args: { content, composition: 'Demo' } }
@@ -148,7 +149,99 @@ test('an API composition requires the whole TSX entry to be approved on Desktop 
   )
   await assert.rejects(turn.execute(command, t.signal), /not approved/)
   store.configure({ hostAccess: 'full' })
-  await assert.rejects(turn.execute(command, t.signal), /declined/)
   await assert.rejects(turn.execute({ tool: 'run_script', args: {} }, t.signal), /available/)
   assert.deepEqual(store.project.media, [])
+})
+
+test('Full access sends API previews and compositions to the renderer without prompting', async (t) => {
+  const { store } = await profile(t)
+  store.configure({ hostAccess: 'full' })
+  const turn = new ApiDesktopTools(store)
+  turn.startAgent()
+  turn.confirmHost = async () => assert.fail('Full access requested composition approval')
+  // Use an offline renderer so this permission check needs no dependency downloads.
+  t.mock.method(Engine.prototype, 'render', async () => {
+    throw new Error('Renderer offline')
+  })
+  const content = 'import React from "react"'
+  for (const preview of [true, false]) {
+    await assert.rejects(
+      turn.execute(
+        { tool: 'render_composition', args: { content, composition: 'Demo', preview } },
+        t.signal,
+      ),
+      /Renderer offline/,
+    )
+  }
+  assert.deepEqual(store.project.media, [])
+})
+
+test('Full access applies a previously reviewed API cut without asking again only while current', async (t) => {
+  const { store, extensions, root } = await profile(t)
+  const draft = new ApiDesktopTools(store, {
+    templateId: candid.id,
+    version: candid.version,
+    mediaIds: [],
+  })
+  draft.startAgent()
+  await draft.execute(
+    {
+      tool: 'draft_graphics',
+      args: {
+        story: 'Announce a launch.',
+        canvas: { width: 320, height: 240, fps: 24 },
+        titles: [{ text: 'Launch', duration: 1, role: 'Title', reason: 'Introduce the launch.' }],
+      },
+    },
+    t.signal,
+  )
+  await draft.execute({ tool: 'review_storyboard', args: {} }, t.signal)
+  const provider = { apiId: crypto.randomUUID(), activeModel: 'demo', connected: true }
+  let stale = false
+  const providers = new DesktopProviders(root, async (path, body) => {
+    if (body.tool === 'cloud_context') return { output: 4096 }
+    if (path === '/provider') return { provider, vision: false }
+    assert.equal(path, '/completion')
+    const available = (body.tools as { function: { name: string } }[]).some(
+      (tool) => tool.function.name === 'apply_storyboard',
+    )
+    if (available && stale) store.stage({ ...store.requireStory(), revision: crypto.randomUUID() })
+    const call = {
+      id: 'apply',
+      type: 'function',
+      function: { name: 'apply_storyboard', arguments: '{}' },
+    }
+    const message = available ? { tool_calls: [call] } : { content: 'Done' }
+    return { choices: [{ message }] }
+  })
+  t.after(() => providers.close())
+  await providers.command('cloud_use', { id: provider.apiId }, false, () => {})
+  const prompts: string[] = []
+  const apply = () =>
+    new ApiEdit(store, extensions).run(
+      providers,
+      { prompt: 'Apply my reviewed cut.' },
+      t.signal,
+      () => {},
+      () => {},
+      async ({ title }) => {
+        prompts.push(title)
+        return false
+      },
+    )
+  await apply()
+  assert.deepEqual(prompts, ['Apply reviewed cut?'])
+  assert.deepEqual(store.project.timeline.clips, [])
+
+  store.configure({ hostAccess: 'full' })
+  prompts.length = 0
+  stale = true
+  await apply()
+  assert.deepEqual(prompts, [])
+  assert.deepEqual(store.project.timeline.clips, [])
+  stale = false
+  await apply()
+  assert.deepEqual(prompts, [])
+  assert.equal(store.project.timeline.clips.length, 1)
+  assert.equal(store.story, undefined)
 })

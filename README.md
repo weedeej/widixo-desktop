@@ -38,7 +38,7 @@ If you previously signed in at `widixo.a2aletheia.com`, sign in again with the s
 
 API edits use the Web broker, which tries Responses first and falls back to Chat Completions when Responses is unavailable. Tests and editing can incur provider charges. Each connection has separate video and audio analysis permissions shared with Web. Desktop decodes samples and executes edits locally. On supported connections, a separate opt-in for the default model allows the broker to send entire original files to the provider, including metadata and embedded audio. Changing the default model clears this permission. Original videos require both video and audio analysis. With audio analysis alone, only WAV and MP3 originals are eligible. The paired Android and web companions use the desktop selection.
 
-Desktop sends the enabled UI library names and versions to the selected assistant. API providers can submit a self-contained Remotion composition for desktop review. Review the entire TSX entry before allowing it to run, even with Full access enabled. MCP, general-purpose scripts and assistant-initiated dependency installs still require Codex CLI.
+Desktop sends the enabled UI library names and versions to the selected assistant. API providers can submit a self-contained Remotion composition. In **Request approval** mode, review the entire TSX entry before allowing it to run. **Full access** lets the assistant save, render and import the composition without prompting. MCP, general-purpose scripts and assistant-initiated dependency installs still require Codex CLI.
 
 Signed-in projects save locally and sync edits, history, checkpoints, storyboards, templates, annotations and conversations. Desktop and Web check for changes when they regain focus and the editor is idle. Choose **Sync now** on Desktop to check manually. Relink original files once on each device. File paths, previews, exports, Codex credentials and host permissions stay local. If two clients edit the same document, **Load synced copy** saves the local state to a `conflict-*.json` backup in that account's projects directory before loading the shared version.
 
@@ -88,9 +88,13 @@ Open Assistant on the desktop or a paired phone. Type a prefix or tap its button
 
 Ask Assistant to call an endpoint directly. For example, “POST the current timeline as JSON to http://localhost:8080/cut and tell me the response status.” Localhost refers to the desktop, even when you ask from a paired phone.
 
-Review the method, URL, headers and body on Desktop. **Allow once** sends only that request. **Allow always** permits future requests with any method, path or body to the same origin (scheme, host and port). This applies across projects and paired devices in the current Desktop profile. Choose **Settings → Data sharing → Clear HTTP approvals** on Desktop to reset all remembered origins. Full access alone does not approve HTTP requests.
+With **Request approval**, review the method, URL, headers and body on Desktop. **Allow once** sends only that request. **Allow always** permits future requests with any method, path or body to the same origin (scheme, host and port). This applies across projects and paired devices in the current Desktop profile. Choose **Settings → Data sharing → Clear HTTP approvals** on Desktop to reset all remembered origins.
 
-The assistant receives the response. Use HTTPS for sensitive data and keep credentials out of requests. For a private network service, use its IP address. Widixo checks other hostnames for public addresses and does not follow redirects.
+With **Full access**, Codex and API assistants send HTTP requests without a prompt, including requests from paired devices. Switching back to **Request approval** restores prompts for all origins you haven't explicitly allowed with **Allow always**.
+
+Desktop imports successful WAV responses directly into **Media**. For speech generation, use `Accept: audio/wav` so the request has the same time allowance as a media download. The assistant receives the media ID and audio details. The audio stays on Desktop. Other binary responses are omitted.
+
+The assistant receives text responses. Use HTTPS for sensitive data and keep credentials out of requests. For a private network service, use its IP address. Widixo checks other hostnames for public addresses and does not follow redirects.
 
 ### UI Libraries
 
@@ -169,7 +173,7 @@ The Windows host ships a prebuilt React composition, headless renderer, fonts an
 
 Timeline production and previews run directly on the host through the packaged Remotion renderer and FFmpeg. Docker is unnecessary. For custom compositions, install Node.js and npm, then open **Settings → Production workspace** to prepare the pinned dependencies. Python and Bash use the host’s installations when needed.
 
-Choose the access mode below the Assistant message box or in **Settings → Production workspace**. **Request approval** is the default. Review each script, file write, package install, custom composition or workspace import on the desktop. **Allow once** applies only to the displayed action. **Full access** skips these Codex workspace prompts for all projects, including edits from paired devices, until you switch back. API-generated compositions and UI library changes requested from a companion always require desktop approval. Only the desktop can change access or approve an action. Custom code runs with your file and network permissions. Standard timeline edits and renders need no approval. MCP tools keep their separate permissions.
+Choose the access mode below the Assistant message box or in **Settings → Production workspace**. **Request approval** is the default. Review each script, file write, package install, custom composition or workspace import on the desktop. **Allow once** applies only to the displayed action. **Full access** skips these prompts and HTTP approvals for both Codex and API assistants across all projects and paired devices until you switch back. Only the desktop can change access or approve an action. Custom code runs with your file and network permissions. Standard timeline edits and renders need no approval. UI library changes requested from a companion still require desktop approval. MCP tools keep their separate permissions.
 
 ### Background tasks and reviews
 
@@ -247,7 +251,7 @@ Drag the top of **Creative brief** down or tap its heading to check your footage
 
 During an edit, type a correction such as “Keep the original sound during the toast.” **Stop** changes to **Send** as you type. Clear the box to get **Stop** back. You can also use `/` commands, `$` skills and `@` mentions for media, clips or enabled MCP servers. The approved tools and guides you add become available for this edit. While the assistant is working, `/checkpoint` and `/export` prepare messages for you to send. Completed changes remain in place. To roll them back, stop the edit and use **Undo** or restore a checkpoint.
 
-You can ask Assistant to select sources, seek to a moment, open the Inspector, switch renderers, rename the project, save a template or export an OTIO edit list. For a rough cut, review the preview first. An explicit request to apply that reviewed cut lets the assistant replace the timeline. A changed draft needs a new review and approval.
+You can ask Assistant to select sources, seek to a moment, open the Inspector, switch renderers, rename the project, save a template or export an OTIO edit list. For a rough cut, review the preview first. An explicit request to apply that reviewed cut lets the assistant replace the timeline. With **Full access**, the API assistant applies it without another confirmation. A changed draft needs a new review and approval.
 
 ### Model and usage
 
