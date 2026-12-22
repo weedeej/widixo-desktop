@@ -4,6 +4,8 @@
 
 A video editor with a persistent timeline, an editing assistant and deterministic rendering. You can change any cut in the inspector, undo it or restore a saved checkpoint.
 
+![Afterglow in Widixo with a multitrack timeline and a draft request to cut on the next beat](docs/screenshots/editor.png)
+
 This repository contains the Windows editor and its pairing server. The only sibling checkout needed to build and run Desktop is [widixo-core](https://github.com/weedeej/widixo-core). An installed Android companion can connect to the standalone desktop. The optional [Companion kit](#develop) also includes the installable web app, Android APK and signed phone updates.
 
 ## Run
@@ -127,6 +129,11 @@ To revise a saved template, ask Assistant “Update Midnight Market to use slowe
 For a cut based on footage, follow these steps.
 
 1. Open **Media → Discover moments** to search or annotate candidate shots. Leave the search empty for ranked highlights. Thumbnails, motion and music measurements are cached on the host. The assistant can request closer samples and a music map with local tempo, accents and confidence.
+
+   <p align="center">
+     <img src="docs/screenshots/discover-moments.png" width="600" alt="Discover moments with a timecoded note to hold on the sailboat until the next beat">
+   </p>
+
 2. In **Templates**, choose **Cinematic memories** or one of your saved creative templates. Review the guidance, choose the media pool and add any constraints for this project. **Make rough cut** starts a Codex turn and leaves the live edit in place. You can also ask Assistant to make a film from the project.
 3. Select **Review rough cut** in Assistant or Templates. Click a scene to seek, read its source interval and editorial reason, or lock it before requesting revisions. Check any timing or framing notes. The preview must match the current edit, sources and template version before you can apply it. Recheck after changes. The draft keeps its own copy of the direction when the library changes.
 4. Choose **Apply cut** or **Replace timeline**. One Undo restores the previous cut. Select a shot and edit its layers, motion, editorial notes and sound in the Inspector. A draft and its locks stay in the project until applied or discarded.
@@ -248,9 +255,15 @@ Select **⋯** on Titles, Video, or Audio to shift every clip, close gaps, or cl
 
 The **Keyframes** lane beneath Video shows zoom points. Select a diamond to jump to its exact position and open the clip’s Motion controls. A number marks nearby points. Choose one to edit it. Keyframes stay attached to their clip when you move or trim it.
 
+![A zoom keyframe selected on the Nightfall clip with Motion controls open in the Inspector](docs/screenshots/zoom-keyframes.png)
+
 ## Compose music
 
 Choose **Media → Compose music** on desktop or **Library → Media → Compose music** on Android or the web. Leave the prompt blank or try “Soft lo-fi in D minor at 84 BPM.” The local composer uses keywords and musical notation to infer style, mood, tempo, key and mode. **Key** and **Mode** start on **Auto**. Check the suggested settings before generating. Manual changes take priority over the prompt. **Reset choices** restores automatic interpretation.
+
+<p align="center">
+  <img src="docs/screenshots/compose-music.png" width="445" alt="Compose music interprets the prompt as lo-fi in D minor at 84 BPM and matches the length of the cut">
+</p>
 
 The duration starts at the length of the cut if it fits within 2 to 300 seconds. Choose **Generate music**. Open the new source to listen, then use **+** to put it on the audio track. The story notes include the seed and settings for recreating a take. A blank seed gives you a new variation.
 
