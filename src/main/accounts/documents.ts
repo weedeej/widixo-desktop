@@ -4,10 +4,10 @@ import { basename, dirname, join } from 'node:path'
 import { z } from 'zod'
 import type { StorageAdapter } from '@widixo/core/shared/store'
 import type { Message, Preferences } from '@widixo/core/shared/bridge'
-import type { Media, Project } from '@widixo/core/shared/model'
-import { directionSchema } from '@widixo/core/shared/direction'
+import type { Media, Project, Timeline } from '@widixo/core/shared/model'
+import { directionSchema, requiredLibrariesSchema } from '@widixo/core/shared/direction'
 import { timelineSchema, validateTimeline } from '@widixo/core/shared/edit/validation'
-import { selectionSchema, validateDraft, type StoryDraft } from '@widixo/core/shared/production'
+import { desktopSelectionSchema, validateDraft, type StoryDraft } from '@widixo/core/shared/production'
 import { note } from '@widixo/core/shared/perception/moments'
 import type { Annotated } from '../perception/moments'
 import { Conflict, SessionExpired, type Cloud, type Snapshot } from './client'
@@ -20,7 +20,15 @@ const library = z.object({
   active: id,
   projects: z.array(z.object({ id, name: label })),
   directions: z
-    .array(z.object({ id, name: label, direction: directionSchema, version: z.int().positive() }))
+    .array(
+      z.object({
+        id,
+        name: label,
+        direction: directionSchema,
+        version: z.int().positive(),
+        requiredLibraries: requiredLibrariesSchema.optional(),
+      }),
+    )
     .optional(),
 })
 const time = z.number().nonnegative()
@@ -34,6 +42,7 @@ const media = z.object({
     .regex(/^[a-f0-9]{64}$/)
     .optional(),
   poster: z.string().optional(),
+  requiredLibraries: requiredLibrariesSchema.optional(),
   kind: z.enum(['video', 'audio', 'image']),
   width: time,
   height: time,
@@ -69,10 +78,22 @@ const observation = z.object({
   uncertainty: z.string().optional(),
 })
 const tokens = z.object({ input: time, cached: time, output: time })
+// Earlier Desktop readers require at least one source in story.selection.
+// Keep the empty selection under an optional key on the wire and normalize
+// it before validation and local review matching.
+function restoreSelection(story: unknown) {
+  if (story && typeof story === 'object' && 'graphicsSelection' in story && !('selection' in story))
+    return { ...story, selection: story.graphicsSelection }
+  return story
+}
+
 // Host tool permissions, paths, render approvals and extension selections must
 // never be inferred from a remote document, even from this user's own browser.
 const document = z.object({
   version: z.literal(1),
+  timelineLibraries: z
+    .record(z.string(), z.object({ key: z.string(), requiredLibraries: requiredLibrariesSchema }))
+    .optional(),
   project: z.object({ id, name: label, media: z.array(media), timeline: timelineSchema }),
   undo: z.array(timelineSchema),
   redo: z.array(timelineSchema),
@@ -91,20 +112,23 @@ const document = z.object({
   usage: tokens.extend({ turns: time, lastTurn: tokens.extend({ toolCalls: time }).optional() }),
   memory: z.object({ scope: z.string(), through: time, summary: z.string() }).optional(),
   story: z
-    .object({
-      revision: id,
-      selection: selectionSchema.optional(),
-      timeline: timelineSchema,
-      context: z
-        .object({
-          story: z.string(),
-          total: time,
-          surveyed: time,
-          unavailable: z.array(z.string()),
-          evidence: z.array(observation.extend({ clipId: label, layerId: label.optional() })),
-        })
-        .optional(),
-    })
+    .preprocess(
+      restoreSelection,
+      z.object({
+        revision: id,
+        selection: desktopSelectionSchema.optional(),
+        timeline: timelineSchema,
+        context: z
+          .object({
+            story: z.string(),
+            total: time,
+            surveyed: time,
+            unavailable: z.array(z.string()),
+            evidence: z.array(observation.extend({ clipId: label, layerId: label.optional() })),
+          })
+          .optional(),
+      }),
+    )
     .optional(),
 })
 type Session = z.infer<typeof document>
@@ -134,6 +158,42 @@ type Cache = Snapshot & {
   baseHashes: Record<string, string>
 }
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+
+// Previous clients validate timelines strictly. Keep pins beside their
+// timelines in account JSON and ignore stale pins after an older client edits.
+function* timelines(doc: Session): Generator<[string, Timeline]> {
+  yield ['project', doc.project.timeline]
+  if (doc.story) yield ['story', doc.story.timeline]
+  for (const key of ['undo', 'redo'] as const)
+    for (const [index, timeline] of doc[key].entries()) yield [key + '-' + index, timeline]
+  for (const entry of doc.checkpoints) yield ['checkpoint-' + entry.id, entry.timeline]
+}
+
+function readSession(value: unknown) {
+  const doc = document.parse(value)
+  if (doc.timelineLibraries) {
+    for (const [slot, timeline] of timelines(doc)) {
+      const pins = doc.timelineLibraries[slot]
+      if (pins && pins.key === hash(timeline)) timeline.requiredLibraries = pins.requiredLibraries
+    }
+    delete doc.timelineLibraries
+  }
+  return doc
+}
+
+function portableSession(doc: Session) {
+  for (const [slot, timeline] of timelines(doc)) {
+    const { requiredLibraries } = timeline
+    delete timeline.requiredLibraries
+    if (!requiredLibraries?.length) continue
+    doc.timelineLibraries ??= {}
+    doc.timelineLibraries[slot] = { key: hash(timeline), requiredLibraries }
+  }
+  if (doc.story?.selection?.mediaIds.length === 0)
+    Object.assign(doc.story, { graphicsSelection: doc.story.selection, selection: undefined })
+  return JSON.stringify(doc)
+}
+
 const localKey = (value: string, prefix: string) =>
   value.startsWith(prefix) && id.safeParse(value.slice(prefix.length)).success
 const malformed = () => new Error('This workspace contains invalid project metadata.')
@@ -147,7 +207,7 @@ function validateRemote(remote: Snapshot) {
     const projects = new Set(lib.projects.map((p) => p.id))
     if (!projects.has(lib.active) || projects.size !== lib.projects.length) throw malformed()
     for (const projectId of projects) {
-      const session = document.parse(JSON.parse(files[projectId + '.json']))
+      const session = readSession(JSON.parse(files[projectId + '.json']))
       const { project } = session
       if (
         project.id !== projectId ||
@@ -261,14 +321,14 @@ function toCloud(
     oldReview &&
     typeof oldReview.file === 'string' &&
     localKey(oldReview.file, 'output-') &&
-    hash(document.shape.story.parse(prior?.story)) === hash(doc.story)
+    hash(readSession(prior).story) === hash(doc.story)
   ) {
     const clean = z
       .object({ file: z.string(), findings: z.array(z.string()), fingerprint: z.string() })
       .safeParse(oldReview)
     if (clean.success) Object.assign(doc.story, { review: clean.data })
   }
-  return { portable: JSON.stringify(doc), privateData }
+  return { portable: portableSession(doc), privateData }
 }
 
 export interface SyncState {
@@ -436,7 +496,7 @@ export class AccountDocuments implements StorageAdapter {
     const source = JSON.parse(this.cache.files[key])
     if (key === index) return { ...library.parse(source), settings: this.cache.settings } as T
     if (key.startsWith('context-')) return z.array(observation).parse(source) as T
-    return toDesktop(document.parse(source), this.cache.devices[key], this.root) as T
+    return toDesktop(readSession(source), this.cache.devices[key], this.root) as T
   }
   write(file: string, value: unknown) {
     const key = this.key(file)

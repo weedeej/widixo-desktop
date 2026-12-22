@@ -7,6 +7,14 @@ const windows = process.platform === 'win32'
 const paths = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute)
 const system = process.env.SystemRoot ?? 'C:\\Windows'
 
+export const npmArgs = [
+  '--ignore-scripts',
+  '--no-audit',
+  '--no-fund',
+  '--no-progress',
+  '--registry=https://registry.npmjs.org',
+]
+
 function binary(name: string, search = paths) {
   return search.map((dir) => join(dir, name + (windows ? '.exe' : ''))).find(existsSync)
 }

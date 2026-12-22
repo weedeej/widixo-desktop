@@ -3,10 +3,14 @@ import type { ServerConfig, ServerDetails } from '@widixo/core/shared/extensions
 import type { Extensions } from './index'
 import type { ConfirmHost } from '../workshop/approvals'
 import { serverInput } from './servers'
+import { libraryName, libraryVersion } from './libraries'
 
 // The companion can edit the active desktop's library. It never supplies
 // a desktop file path for import, reads saved arguments or answers prompts.
 export const extensionActions = {
+  library_install: 'Installing UI library',
+  library_toggle: 'Updating UI library',
+  library_remove: 'Uninstalling UI library',
   skill_install: 'Installing skills',
   skill_save: 'Saving skill',
   skill_category: 'Updating skill',
@@ -68,7 +72,7 @@ function connection(config: ServerConfig) {
 }
 
 export async function manageExtension(
-  { servers, skills }: Extensions,
+  { servers, skills, libraries }: Extensions,
   tool: Action,
   a: Record<string, unknown>,
   signal: AbortSignal,
@@ -83,6 +87,23 @@ export async function manageExtension(
   const id = () => z.string().parse(a.id)
   const category = () => z.string().optional().parse(a.category)
   switch (tool) {
+    case 'library_install': {
+      const name = libraryName.parse(a.name)
+      const version = libraryVersion.parse(a.version)
+      await approval('Install this UI library for all projects?', name + '@' + version)
+      return libraries.install(name, version, signal)
+    }
+    case 'library_toggle': {
+      const name = libraryName.parse(a.name)
+      const enabled = z.boolean().parse(a.enabled)
+      await approval((enabled ? 'Enable' : 'Disable') + ' this UI library for all projects?', name)
+      return libraries.toggle(name, enabled, signal)
+    }
+    case 'library_remove': {
+      const name = libraryName.parse(a.name)
+      await approval('Uninstall this UI library from all projects?', name)
+      return libraries.remove(name, signal)
+    }
     case 'skill_install': {
       const source = z.string().parse(a.package)
       await approval(

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, rename, unlink } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import { z } from 'zod'
+import type { LibraryRequirement } from '@widixo/core/shared/extensions'
 import { inspectFrames, probeMedia } from '../perception'
 import { inspectTimes } from '../perception/frames'
 import type { Tools, Result } from '../tools'
@@ -184,9 +185,14 @@ export class Workshop {
         const preview = a.preview !== false
         const path = 'renders/' + randomUUID() + '.mp4'
         return this.launch(a.background, signal, async (cancel) => {
-          await engine.render(a.entry, a.composition, path, preview, cancel)
+          const libraries = await engine.render(a.entry, a.composition, path, preview, cancel)
           return () =>
-            this.publish(engine, { kind: 'video', path, name: a.name ?? a.composition, preview }, signal)
+            this.publish(
+              engine,
+              { kind: 'video', path, name: a.name ?? a.composition, preview },
+              signal,
+              libraries,
+            )
         })
       }
       case 'publish_media':
@@ -200,6 +206,7 @@ export class Workshop {
     engine: Engine,
     a: z.infer<typeof workshopTools.publish_media.schema>,
     signal: AbortSignal,
+    libraries?: LibraryRequirement[],
   ): Promise<Result> {
     if (engine !== this.engine())
       throw new Error('The selected pool changed. Publish from the original project workspace.')
@@ -266,7 +273,15 @@ export class Workshop {
       if (media.kind !== a.kind)
         throw new Error('The produced file does not match the requested format.')
       const { width, height, duration, fps } = media
-      const data = { width, height, duration, fps, path: a.path }
+      if (libraries?.length) media.requiredLibraries = libraries
+      const data = {
+        width,
+        height,
+        duration,
+        fps,
+        path: a.path,
+        requiredLibraries: media.requiredLibraries,
+      }
       signal.throwIfAborted()
       if (still) return { images: [file], data: { ...data, activity: 'Inspected a project image' } }
       if (a.preview) return { file, data: { ...data, activity: 'Ready to review in Widixo' } }

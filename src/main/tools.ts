@@ -6,6 +6,7 @@ import {
   toolDefinitions,
   type ToolCatalog,
   editorTools,
+  templateTools,
   executeEditorTool,
   extraction,
   type Result,
@@ -24,7 +25,8 @@ import { discover, discoveryTools, type MomentPage } from './perception/discover
 import { SourceContext } from './perception/context'
 import { inspectTimes } from './perception/frames'
 import { Production } from './production'
-import { type Selection } from '@widixo/core/shared/production'
+import { unmetLibraries, type Selection } from '@widixo/core/shared/production'
+import type { LibraryItem } from '@widixo/core/shared/extensions'
 import { type Direction } from '@widixo/core/shared/direction'
 import type { Workshop } from './workshop/tools'
 import type { ConfirmHost } from './workshop/approvals'
@@ -44,6 +46,7 @@ const catalog: ToolCatalog = {
   ...desktop?.assistantTools,
   ...discoveryTools,
   ...editorTools,
+  ...templateTools,
   detect_scenes: tool('Detect visual cuts in source seconds.', source),
   analyze_motion: tool('Measure visual motion over time.', source),
   track_object: tool(
@@ -75,6 +78,8 @@ export function dynamicTools(extractOnly = false) {
   return toolDefinitions(catalog, extractOnly)
 }
 export { mediaSummary, type Result } from '@widixo/core/shared/editor-tools'
+export class MissingLibraries extends Error {}
+
 export class Tools {
   show?: (view: EditorView) => void
   private approvedCandidate?: string
@@ -88,6 +93,7 @@ export class Tools {
     return this.workers
   }
   context?: SourceContext
+  libraries: LibraryItem[] = []
   readonly production: Production
   constructor(
     readonly store: Store,
@@ -95,6 +101,19 @@ export class Tools {
     readonly extractOnly = false,
   ) {
     this.production = new Production(store, selection)
+  }
+  checkRequirements(templateId?: string) {
+    const { production, store } = this
+    const pinned = production.active && store.story?.selection ? store.story.timeline : undefined
+    const id = production.selection?.templateId ?? templateId
+    const template = pinned ?? store.directions.find((item) => item.id === id)
+    const missing = unmetLibraries(template?.requiredLibraries, this.libraries)
+    if (missing.length)
+      throw new MissingLibraries(
+        'Install and enable ' +
+          missing.map(({ name, version }) => name + '@' + version).join(', ') +
+          ' in Settings > UI Libraries before using this template.',
+      )
   }
   // Manual editing shares this tool catalog, but only the assistant must
   // demonstrate source inspection. Each assistant turn owns its review.
@@ -137,6 +156,7 @@ export class Tools {
     if (!Object.hasOwn(catalog, key) || (this.extractOnly && !extraction.has(key)))
       throw new Error('Unknown tool: ' + key)
     const a = catalog[key].schema.parse(command.args) as Record<string, any>
+    if (key === 'draft_storyboard' || key === 'draft_graphics') this.checkRequirements(a.templateId)
     const { context } = this
     if (
       desktop &&

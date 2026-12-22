@@ -32,7 +32,7 @@ For a completed product change, deliver a verified build unless the user narrows
 
 Review and commit task changes separately in each affected repo. Push to the configured branches, verify the remote commits and check working trees for leftover changes. Preserve unrelated edits and repository visibility. Report any unfinished checks. Include absolute links to the four verified Windows downloads, the new versioned launcher, APK and Companion kit ZIP.
 
-For every approved Desktop release, unless the user narrows the scope, attach the Standard and Local Setup EXEs and Portable ZIPs to the matching `widixo-desktop` GitHub Release for the verified commit. Compare each uploaded file’s name, size and SHA-256 digest with its local build and link all four downloads. Preserve the repository’s existing visibility, currently private.
+For every approved Desktop release, unless the user narrows the scope, attach the Standard and Local Setup EXEs and Portable ZIPs to the matching `widixo-desktop` GitHub Release for the verified commit. Compare each uploaded file’s name, size and SHA-256 digest with its local build and link all four downloads. Preserve the repository’s public visibility.
 
 ## Testing
 

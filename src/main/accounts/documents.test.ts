@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { candid } from '@widixo/core/shared/direction'
+import { timelineSchema } from '@widixo/core/shared/edit/validation'
+import { selectionSchema, storyboard } from '@widixo/core/shared/production'
 import { Store } from '../store'
 import { validateContext } from '../perception/coverage'
 import { SourceContext } from '../perception/context'
@@ -35,6 +37,78 @@ function projects(t: TestContext) {
   }
   return { open, service, parent }
 }
+
+test('sync preserves exact UI library pins and media-free draft selections across Desktop profiles', async (t) => {
+  const { open, service } = projects(t)
+  const { store, docs } = open()
+  const requiredLibraries = [{ name: '@example/ui', version: '1.2.3' }]
+  const templateId = store.saveDirection({
+    name: 'Launch',
+    direction: candid.direction,
+    requiredLibraries,
+  })
+  const selection = { templateId, version: 1, mediaIds: [] }
+  const draft = storyboard(
+    store.project,
+    {
+      story: 'Product introduction',
+      titles: [{ text: 'Launch', duration: 2, role: 'Headline', reason: 'Introduce the product.' }],
+    },
+    store.directions[0],
+    selection,
+  )
+  const review = { file: join(store.cache, 'review.mp4'), fingerprint: 'local', findings: [] }
+  store.commit(draft.timeline)
+  store.commit({ ...draft.timeline, fps: 24 })
+  const checkpoint = store.checkpoint('Title')
+  store.commit({ ...draft.timeline, fps: 25 })
+  store.history('undo')
+  store.stage({ ...draft, review })
+  store.putMedia([
+    {
+      id: randomUUID(),
+      name: 'Intro.mp4',
+      path: join(store.root, 'intro.mp4'),
+      kind: 'video',
+      width: 1920,
+      height: 1080,
+      duration: 1,
+      fps: 30,
+      hasAudio: false,
+      requiredLibraries,
+    },
+  ])
+  await docs.flush()
+  const remote = JSON.parse(service.state.files[store.project.id + '.json'])
+  assert.ok(selectionSchema.optional().safeParse(remote.story.selection).success)
+  const previousTimeline = timelineSchema.omit({ requiredLibraries: true })
+  for (const timeline of [
+    remote.project.timeline,
+    remote.story.timeline,
+    remote.checkpoints[0].timeline,
+    ...remote.undo,
+    ...remote.redo,
+  ])
+    previousTimeline.parse(timeline)
+  assert.equal(remote.story.review, undefined)
+  assert.deepEqual(open().store.story?.review, review)
+  const { store: other, docs: second } = open('other')
+  assert.deepEqual(other.directions[0].requiredLibraries, requiredLibraries)
+  assert.deepEqual(other.project.media[0].requiredLibraries, requiredLibraries)
+  assert.deepEqual(other.story?.selection, selection)
+  assert.deepEqual(other.story?.timeline.requiredLibraries, requiredLibraries)
+  assert.deepEqual(other.story?.timeline.clips, draft.timeline.clips)
+  assert.equal(other.story?.review, undefined)
+  assert.deepEqual(other.project.timeline.requiredLibraries, requiredLibraries)
+  other.history('redo')
+  assert.deepEqual(other.project.timeline.requiredLibraries, requiredLibraries)
+  other.history('undo')
+  other.history('undo')
+  assert.deepEqual(other.project.timeline.requiredLibraries, requiredLibraries)
+  other.restore(checkpoint)
+  assert.deepEqual(other.project.timeline.requiredLibraries, requiredLibraries)
+  await second.flush()
+})
 
 test('signed observations and draft evidence follow exact originals across devices, never changed bytes', async (t) => {
   const { open, parent } = projects(t)

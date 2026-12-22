@@ -13,6 +13,7 @@ import { mediaExtensions, type CompanionStatus, type Event } from '@widixo/core/
 import { editSchemas } from '@widixo/core/shared/edit'
 import type { Controller } from '../controller'
 import { extensionActions } from '../extensions/management'
+import { versionsError } from '../extensions/libraries'
 import { streamFile } from '../media'
 import { Session } from './session'
 import { Trust } from './trust'
@@ -80,7 +81,14 @@ const commands = new Set([
   'render_preview',
   ...Object.keys(editSchemas),
 ])
-const library = new Set(['extensions', 'skill_inspect', 'server_list', ...Object.keys(extensionActions)])
+const library = new Set([
+  'extensions',
+  'skill_inspect',
+  'server_list',
+  'library_search',
+  'library_versions',
+  ...Object.keys(extensionActions),
+])
 const call = z.strictObject({
   tool: z.string(),
   args: z.record(z.string(), z.unknown()).default({}),
@@ -465,6 +473,7 @@ export class CompanionHost {
           // Host exceptions can contain a program, file path or credential. Only
           // relay known-safe actionable messages from our own command handlers.
           const safe = [
+            versionsError,
             'Desktop approval declined.',
             'This server changed. Review its tools again.',
             'Choose a different name for this server.',

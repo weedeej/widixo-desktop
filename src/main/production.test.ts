@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Store } from './store'
 import { candid, captureDirection } from '@widixo/core/shared/direction'
-import { scenes, storyboard } from '@widixo/core/shared/production'
+import { desktopSelectionSchema, scenes, storyboard } from '@widixo/core/shared/production'
 import type { Media, Project } from '@widixo/core/shared/model'
 import { dynamicTools, Tools } from './tools'
 import { acceptStory, lockScene, previewKey } from './production'
@@ -293,6 +293,134 @@ test('a draft keeps its selected footage and rules through revisions even if the
   )
   next.production.plan({ shots: [moment] })
   assert.equal(store.story!.timeline.direction?.framing, 'Frame the action for 9:16.')
+})
+
+test('a prompt-only template renders visible title cards, stays separate and applies in one undo step', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'cl-prompt-'))
+  t.after(() => rm(root, { force: true, recursive: true }))
+  const store = new Store(root)
+  const before = store.project.timeline
+  const selection = desktopSelectionSchema.parse({
+    templateId: candid.id,
+    version: candid.version,
+    mediaIds: [],
+  })
+  const turn = new Tools(store, selection)
+  turn.startAgent()
+  t.after(() => turn.workshop?.close())
+  const title = {
+    text: 'LIFT',
+    duration: 1,
+    role: 'Opening',
+    reason: 'A single word sets up the launch.',
+  }
+  const plan = {
+    story: 'A launch in two beats.',
+    canvas: { width: 320, height: 240, fps: 24 },
+    titles: [title, { ...title, text: 'OFF', role: 'Finish', reason: 'Completes the phrase.' }],
+  }
+  const call = (tool: string, args = {}) => turn.execute({ tool, args }, t.signal)
+  await assert.rejects(call('draft_graphics', { ...plan, titles: [] }))
+  await assert.rejects(call('draft_graphics', { ...plan, titles: [{ ...title, mediaId: photo.id }] }))
+  await call('draft_graphics', plan)
+  assert.equal(store.requireStory().context?.total, 0)
+  assert.deepEqual(store.requireStory().timeline.direction, candid.direction)
+  assert.equal(store.project.timeline, before)
+  const { file } = await call('review_storyboard')
+  const frame = await run('ffmpeg', [
+    '-v',
+    'error',
+    '-i',
+    file!,
+    '-frames:v',
+    '1',
+    '-pix_fmt',
+    'gray',
+    '-f',
+    'rawvideo',
+    '-',
+  ])
+  assert.ok(
+    frame.some((pixel) => pixel !== frame[0]),
+    'The preview should have visible lettering.',
+  )
+  assert.equal(store.project.media.length, 0)
+  const reopened = new Store(root)
+  await acceptStory(reopened, reopened.requireStory().revision)
+  assert.deepEqual(
+    reopened.project.timeline.clips.map((clip) => [clip.track, clip.start, clip.text]),
+    [
+      ['title', 0, 'LIFT'],
+      ['title', 1, 'OFF'],
+    ],
+  )
+  reopened.history('undo')
+  assert.deepEqual(reopened.project.timeline, before)
+})
+
+test('a prompt-only template excludes other sources and requires evidence after generating media', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'cl-empty-pool-'))
+  t.after(() => rm(root, { force: true, recursive: true }))
+  const store = new Store(root)
+  store.putMedia([photo])
+  const selection = { templateId: candid.id, version: candid.version, mediaIds: [] }
+  assert.throws(() => new Tools(store, { ...selection, version: candid.version + 1 }), /changed/)
+  const turn = new Tools(store, selection)
+  turn.startAgent()
+  t.after(() => turn.workshop?.close())
+  assert.deepEqual(turn.production.pool, [])
+  assert.throws(() => turn.media(photo.id), /Unknown media/)
+  await turn.execute(
+    {
+      tool: 'draft_graphics',
+      args: {
+        story: 'New artwork.',
+        titles: [{ text: 'Blue', duration: 1, role: 'Title', reason: 'Introduce the color.' }],
+      },
+    },
+    t.signal,
+  )
+
+  const reopened = new Store(root)
+  const revision = new Tools(reopened)
+  revision.startAgent()
+  t.after(() => revision.workshop?.close())
+  const call = (tool: string, args = {}) => revision.execute({ tool, args }, t.signal)
+  await call('open_storyboard')
+  assert.deepEqual(revision.production.pool, [])
+  const path = join(root, 'rendered.jpg')
+  await run('ffmpeg', [
+    '-v',
+    'error',
+    '-f',
+    'lavfi',
+    '-i',
+    'color=blue:s=350x500',
+    '-frames:v',
+    '1',
+    path,
+  ])
+  const generated = { ...photo, name: 'rendered.jpg', id: 'rendered', path }
+  revision.production.addGenerated(generated)
+  assert.deepEqual(revision.production.pool, [generated])
+  const mediaId = generated.id
+  const replace = () =>
+    call('draft_storyboard', {
+      story: 'New artwork.',
+      shots: [{ ...moment, mediaId }],
+    })
+  await assert.rejects(replace(), /Survey the selected pool/)
+  const sample = await call('inspect_frames', { mediaId, times: [0] })
+  sample.delivered!()
+  await assert.rejects(replace(), /Missing reviewed context/)
+  await call('record_context', {
+    moments: [{ mediaId, time: 0, event: 'Blue', observation: 'The frame is solid blue.' }],
+  })
+  await replace()
+  const draft = reopened.requireStory()
+  assert.deepEqual(draft.selection?.mediaIds, [mediaId])
+  assert.equal(draft.timeline.clips[0].mediaId, mediaId)
+  assert.equal(reopened.project.timeline.clips.length, 0)
 })
 
 test('extracting rules is read only and requires all fields before a suggestion can be shared', async (t) => {

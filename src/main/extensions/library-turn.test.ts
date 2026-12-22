@@ -1,0 +1,154 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, type TestContext } from 'node:test'
+import { candid } from '@widixo/core/shared/direction'
+import { parseReferences, referenceOptions } from '@widixo/core/shared/composer'
+import { ApiDesktopTools, ApiEdit } from '../accounts/api-edit'
+import { DesktopProviders } from '../accounts/providers'
+import { Store } from '../store'
+import { Tools } from '../tools'
+import { Extensions } from './index'
+import { LiveExtensions } from './updates'
+
+const pin = { name: '@example/icons', version: '1.2.3' }
+const library = { ...pin, enabled: true }
+
+async function profile(t: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), 'widixo-libraries-'))
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }))
+  const store = new Store(join(root, 'projects'))
+  const extensions = new Extensions(root)
+  const installed = [{ ...library }, { name: 'unused-library', version: '1.0.0', enabled: false }]
+  t.mock.method(extensions.libraries, 'list', async () => installed)
+  return { root, store, extensions, installed }
+}
+
+test('a scoped library mention is resolved against enabled packages on initial and later messages', async (t) => {
+  const { store, extensions, installed } = await profile(t)
+  const prompt = 'Use @example/icons in the opener'
+  const references = parseReferences(prompt, referenceOptions(store.project, await extensions.catalog()))
+  assert.deepEqual(references, [{ id: pin.name, kind: 'library', label: 'example/icons' }])
+  const first = await extensions.prepare(store.project, prompt, references, t.signal)
+  assert.deepEqual(first?.references, references)
+  await first?.mcp.close()
+  const live = new LiveExtensions(extensions, () => store.project, t.signal)
+  t.after(() => live.close())
+  const update = await live.prepare(prompt, references)
+  assert.deepEqual(update?.extensions, references)
+  await update?.discard()
+  installed[0].enabled = false
+  await assert.rejects(extensions.prepare(store.project, prompt, references, t.signal), /mention/)
+  await assert.rejects(live.prepare(prompt, references), /mention/)
+})
+
+test('named and selected templates require the exact enabled version before starting a draft', async (t) => {
+  const { store } = await profile(t)
+  const templateId = store.saveDirection({
+    name: 'Icons',
+    direction: candid.direction,
+    requiredLibraries: [pin],
+  })
+  const command = {
+    tool: 'draft_graphics',
+    args: {
+      templateId,
+      story: 'Opening',
+      titles: [{ text: 'Launch', role: 'Title', reason: 'Name', duration: 1 }],
+    },
+  }
+  for (const turn of [
+    new Tools(store),
+    new ApiDesktopTools(store, { templateId, version: 1, mediaIds: [] }),
+  ]) {
+    for (const item of [
+      { ...library, enabled: false },
+      { ...library, version: '1.2.4' },
+    ]) {
+      turn.libraries = [item]
+      await assert.rejects(
+        turn.execute(command, t.signal),
+        turn instanceof ApiDesktopTools ? /inspect_template.*UI Libraries/ : /@example\/icons@1\.2\.3/,
+      )
+      assert.equal(store.story, undefined)
+    }
+    turn.libraries = [library]
+    await turn.execute(command, t.signal)
+    assert.deepEqual(store.requireStory().timeline.requiredLibraries, [pin])
+    store.stage()
+  }
+})
+
+test('Desktop API edits receive enabled versions and can update templates with no host commands', async (t) => {
+  const { store, extensions, root } = await profile(t)
+  const templateId = store.saveDirection({ name: 'Intro', direction: candid.direction })
+  const provider = { apiId: crypto.randomUUID(), activeModel: 'demo', connected: true }
+  const prompt = 'Update Intro to use @example/icons'
+  const references = parseReferences(prompt, referenceOptions(store.project, await extensions.catalog()))
+  const providers = new DesktopProviders(root, async (path, body) => {
+    if (body.tool === 'cloud_context') return { output: 4096 }
+    if (path === '/provider') return { provider, vision: false }
+    assert.equal(path, '/completion')
+    assert.match(JSON.stringify(body.messages), /@example\/icons/)
+    assert.match(JSON.stringify(body.messages), /1\.2\.3/)
+    assert.doesNotMatch(JSON.stringify(body.messages), /unused-library/)
+    const tools = (body.tools as { function: { name: string } }[]).map((tool) => tool.function.name)
+    assert.ok(tools.includes('render_composition'))
+    assert.ok(tools.includes('update_template'))
+    assert.ok(!tools.some((name) => ['write_script', 'run_script', 'install_packages'].includes(name)))
+    const message =
+      store.directions[0].version === 1
+        ? {
+            tool_calls: [
+              {
+                id: 'edit',
+                type: 'function',
+                function: {
+                  name: 'update_template',
+                  arguments: JSON.stringify({ templateId, version: 1, requiredLibraries: [pin] }),
+                },
+              },
+            ],
+          }
+        : { content: 'Saved' }
+    return { choices: [{ message }] }
+  })
+  t.after(() => providers.close())
+  await providers.command('cloud_use', { id: provider.apiId }, false, () => {})
+  const turn = new ApiEdit(store, extensions)
+  await turn.run(
+    providers,
+    { prompt, references },
+    t.signal,
+    () => {},
+    () => {},
+    async () => false,
+  )
+  assert.deepEqual(store.directions[0].requiredLibraries, [pin])
+  assert.equal(store.directions[0].version, 2)
+})
+
+test('an API composition requires the whole TSX entry to be approved on Desktop even with full access', async (t) => {
+  const { store } = await profile(t)
+  const content = 'import React from "react"\n// Complete generated code for review'
+  const command = { tool: 'render_composition', args: { content, composition: 'Demo' } }
+  const turn = new ApiDesktopTools(store)
+  turn.confirmHost = async ({ detail }) => {
+    assert.equal(detail, content)
+    return false
+  }
+  await assert.rejects(turn.execute(command, t.signal), /editing assistant/)
+  const extract = new ApiDesktopTools(store, undefined, true)
+  extract.startAgent()
+  await assert.rejects(extract.execute(command, t.signal), /editing assistant/)
+  turn.startAgent()
+  await assert.rejects(
+    turn.execute({ ...command, args: { ...command.args, entry: 'private.tsx' } }, t.signal),
+  )
+  await assert.rejects(turn.execute(command, t.signal), /not approved/)
+  store.configure({ hostAccess: 'full' })
+  await assert.rejects(turn.execute(command, t.signal), /declined/)
+  await assert.rejects(turn.execute({ tool: 'run_script', args: {} }, t.signal), /available/)
+  assert.deepEqual(store.project.media, [])
+})

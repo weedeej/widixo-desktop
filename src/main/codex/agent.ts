@@ -202,6 +202,7 @@ export async function assist(
         : undefined,
       timeline: project.timeline,
       focus,
+      enabledLibraries: tools.libraries.length ? tools.libraries : undefined,
       mentions: extensions?.references,
     }
     const input: any[] = [

@@ -5,6 +5,7 @@ import { readdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { Extensions } from './extensions'
+import { libraryName } from './extensions/libraries'
 import {
   companionDetails,
   extensionActions,
@@ -21,8 +22,8 @@ import {
   type TimelineTab,
 } from '@widixo/core/shared/bridge'
 import { durationOf, type Media } from '@widixo/core/shared/model'
-import { directionSchema } from '@widixo/core/shared/direction'
-import { selectionSchema } from '@widixo/core/shared/production'
+import { directionSchema, requiredLibrariesSchema } from '@widixo/core/shared/direction'
+import { desktopSelectionSchema } from '@widixo/core/shared/production'
 import { acceptStory, lockScene, previewKey } from './production'
 import { canvas } from '@widixo/core/shared/edit/validation'
 import { toOtio, validateTimeline } from '@widixo/core/shared/edit'
@@ -197,7 +198,7 @@ export class Controller {
     return this.job(
       extractOnly ? 'Reading editorial decisions' : 'Preparing your edit',
       async (signal) => {
-        const turn = new ApiEdit(this.store, this.extensions.skills)
+        const turn = new ApiEdit(this.store, this.extensions)
         if (!extractOnly) this.apiEdit = turn
         try {
           return await this.notifications.run(this.store.project.name, signal, () =>
@@ -432,6 +433,16 @@ export class Controller {
     )
       throw new Error('Switch to Codex on the desktop first.')
     if (tool === 'skill_inspect') return this.extensions.skills.inspect(z.string().parse(a.id))
+    if (tool === 'library_search')
+      return this.extensions.libraries.search(
+        z.string().trim().min(1).parse(a.query),
+        session ?? new AbortController().signal,
+      )
+    if (tool === 'library_versions')
+      return this.extensions.libraries.versions(
+        libraryName.parse(a.name),
+        session ?? new AbortController().signal,
+      )
     if (tool === 'server_list') {
       const servers = await this.extensions.servers.details()
       return phone ? servers.map(companionDetails) : servers
@@ -459,6 +470,8 @@ export class Controller {
     }
     if (!phone)
       switch (tool) {
+        case 'library_open':
+          return shell.openExternal('https://www.npmjs.com/package/' + libraryName.parse(a.name))
         case 'pending_host_approval':
           return this.approvals.pending
         case 'answer_host_approval':
@@ -704,6 +717,7 @@ export class Controller {
             .strictObject({
               name,
               direction: directionSchema,
+              requiredLibraries: requiredLibrariesSchema.optional(),
               id: z.string().min(1).optional(),
               version: z.int().positive().optional(),
             })
@@ -764,7 +778,7 @@ export class Controller {
         if (!store.settings.linked) throw new Error('Link Codex CLI in Settings first.')
         // Validation failures must reach the composer without consuming the draft.
         const options = turnOptions(this.catalog, store.settings)
-        const turn = new Tools(store, selectionSchema.optional().parse(a.selection))
+        const turn = new Tools(store, desktopSelectionSchema.optional().parse(a.selection))
         turn.confirmHost = this.approvals.request
         turn.show = (value) => this.emit({ type: 'view', value })
         const mediaIds = z.array(z.string().min(1)).max(2000).optional().parse(a.mediaIds)
@@ -778,6 +792,8 @@ export class Controller {
           turn.production.resume()
         }
         const edit = async (signal: AbortSignal) => {
+          turn.libraries = await this.extensions.enabledLibraries()
+          if (turn.production.selection) turn.checkRequirements()
           const extra = await this.extensions.prepare(
             turn.production.project,
             prompt,

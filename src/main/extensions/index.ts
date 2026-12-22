@@ -5,12 +5,13 @@ import { parseReferences, referenceOptions } from '@widixo/core/shared/composer'
 import { SkillLibrary } from './skills'
 import { ServerLibrary } from './servers'
 import { McpTurn } from './mcp'
+import { LibraryRegistry } from './libraries'
 
 const selection = z
   .array(
     z.strictObject({
-      kind: z.enum(['skill', 'media', 'clip', 'server']),
-      id: z.string().min(1).max(160),
+      kind: z.enum(['skill', 'media', 'clip', 'server', 'library']),
+      id: z.string().min(1).max(214),
       label: z.string().min(1).max(500),
     }),
   )
@@ -25,22 +26,35 @@ export interface TurnExtensions {
 // Remember only extension references. Old labels, model text and file
 // references must never authorize a connection to another server.
 export function extensionReferences(refs: Reference[] = []) {
-  const selected = refs.filter((r) => r.kind === 'server' || r.kind === 'skill')
+  const selected = refs.filter((r) => r.kind === 'server' || r.kind === 'skill' || r.kind === 'library')
   return selected.length ? selected : undefined
 }
 
 export class Extensions {
   readonly skills: SkillLibrary
   readonly servers: ServerLibrary
+  readonly libraries: LibraryRegistry
   constructor(root: string) {
     this.skills = new SkillLibrary(root)
     this.servers = new ServerLibrary(root)
+    this.libraries = new LibraryRegistry(root)
+  }
+  async enabledLibraries() {
+    return (await this.libraries.list()).filter((item) => item.enabled)
   }
   async catalog(phone = false): Promise<ExtensionCatalog> {
-    const [skills, servers] = await Promise.all([this.skills.list(), this.servers.list()])
+    const [skills, servers, libraries] = await Promise.all([
+      this.skills.list(),
+      this.servers.list(),
+      this.libraries.list(),
+    ])
     return phone
-      ? { skills: skills.filter((s) => s.enabled), servers: servers.filter((s) => s.enabled) }
-      : { skills, servers }
+      ? {
+          skills: skills.filter((s) => s.enabled),
+          servers: servers.filter((s) => s.enabled),
+          libraries: libraries.filter((s) => s.enabled),
+        }
+      : { skills, servers, libraries }
   }
   async prepare(
     project: Project,

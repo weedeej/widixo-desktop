@@ -29,7 +29,6 @@ const visualOnly = new Set([
   'render_frame',
   'consult_specialists',
   'spawn_agent',
-  'review_storyboard',
   'draft_storyboard',
 ])
 type Part =
@@ -144,7 +143,7 @@ export class CodexMedia {
       }) === 'audio'
     this.instructions = [
       !this.vision &&
-        'This model cannot see samples. Use measurements, transcripts or saved observations. Do not claim to see footage or draft a new visual edit.',
+        'This model cannot see samples. Use measurements, transcripts or saved observations. Do not claim to see footage or draft from unreviewed sources. You can use draft_graphics and review_storyboard for a source-free title sequence.',
       this.audio &&
         'Use inspect_audio for audio questions and inspect_ranges for synchronized pictures and sound. Only describe sound when audio was returned.',
       this.vision &&

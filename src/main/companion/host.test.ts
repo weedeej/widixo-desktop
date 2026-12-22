@@ -715,6 +715,41 @@ test('paired MCP requests respect desktop approvals, redact host configuration, 
   assert.equal((await command('server_list')).status, 401)
 })
 
+test('a companion can search UI libraries but cannot change them without desktop approval', async (t) => {
+  const { command, controller, pair } = await desktop(t)
+  const registry = controller.extensions.libraries
+  const pin = { name: '@example/icons', version: '1.2.3' }
+  const installed = { ...pin, enabled: true }
+  t.mock.method(registry, 'search', async (query: string) => (query === pin.name ? [pin] : []))
+  t.mock.method(registry, 'versions', async (name: string) => (name === pin.name ? [pin.version] : []))
+  t.mock.method(registry, 'install', async () => installed)
+  await pair()
+  assert.equal((await command('library_open', { name: pin.name })).status, 403)
+  assert.deepEqual((await command('library_search', { query: pin.name })).value(), [pin])
+  assert.deepEqual((await command('library_versions', { name: pin.name })).value(), [pin.version])
+  assert.equal((await command('library_versions', { name: '../local' })).status, 400)
+  assert.equal((await command('library_install', { ...pin, version: 'latest' })).status, 400)
+  const review = approvals(controller)
+  for (const [tool, args] of [
+    ['library_install', pin],
+    ['library_toggle', { name: pin.name, enabled: false }],
+    ['library_remove', { name: pin.name }],
+  ] as const) {
+    const declined = await review.review(command(tool, args), (action) => {
+      assert.ok(action.detail.includes(pin.name))
+      return false
+    })
+    assert.match(declined.bytes.toString(), /Desktop approval declined/)
+  }
+  assert.equal(review.changed(), false)
+  const approved = await review.review(command('library_install', pin), (action) => {
+    assert.equal(action.detail, pin.name + '@' + pin.version)
+    return true
+  })
+  assert.deepEqual(approved.value(), installed)
+  assert.equal(review.changed(), true)
+})
+
 test('a matching desktop approval is required and a revoked device loses access', async (t) => {
   const { host, send, command, controller } = await desktop(t)
   const skill = await controller.command('skill_save', {

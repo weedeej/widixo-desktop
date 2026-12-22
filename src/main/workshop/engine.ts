@@ -15,11 +15,13 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import { availableParallelism, freemem, totalmem } from 'node:os'
-import { basename, join, resolve, relative, isAbsolute, sep } from 'node:path'
+import { basename, dirname, join, resolve, relative, isAbsolute, sep } from 'node:path'
 import type { WorkshopStatus } from '@widixo/core/shared/bridge'
+import type { LibraryRequirement } from '@widixo/core/shared/extensions'
 import type { Store } from '../store'
 import type { Media } from '@widixo/core/shared/model'
-import { programs, runHost } from './host'
+import { npmArgs, programs, runHost } from './host'
+import { LibraryRegistry } from '../extensions/libraries'
 import { mediaTools } from '../dependencies/media'
 import type { ConfirmHost } from './approvals'
 
@@ -94,13 +96,6 @@ async function temporary<T>(store: Store, action: (home: string) => Promise<T>) 
   }
 }
 
-const npmArgs = [
-  '--ignore-scripts',
-  '--no-audit',
-  '--no-fund',
-  '--no-progress',
-  '--registry=https://registry.npmjs.org',
-]
 const missingNpm = 'Install Node.js 22 or later with npm to prepare custom compositions.'
 const readyFile = '.workshop-runtime'
 async function revision() {
@@ -317,14 +312,16 @@ export class Engine {
     output: string,
     preview: boolean,
     signal: AbortSignal,
-  ) {
+  ): Promise<LibraryRequirement[]> {
     const folder = await this.folder(signal, 'Run this custom composition?', entry + '\n' + composition)
     await checkedFile(folder, entry)
     await checkedFile(folder, output, true)
     await prepare(this.store, signal)
     const runtime = await workspaceBase(this.store)
-    await temporary(this.store, (home) =>
-      runHost(
+    return temporary(this.store, async (home) => {
+      const libraries = await new LibraryRegistry(dirname(this.store.root)).imports()
+      await writeFile(join(home, 'imports.json'), JSON.stringify(libraries), { signal })
+      await runHost(
         programs().node,
         [
           join(base, 'render.cjs'),
@@ -340,8 +337,10 @@ export class Engine {
           }),
         ],
         { cwd: app, home, renderer: true, signal, timeout: 60 * 60_000 },
-      ),
-    )
+      )
+      const used = new Set(JSON.parse(await readFile(join(home, 'used.json'), 'utf8')))
+      return libraries.flatMap(({ name, version }) => (used.has(name) ? [{ name, version }] : []))
+    })
   }
   async encode(input: string, options: string[], output: string, signal: AbortSignal) {
     const cwd = await this.folder(signal, 'Import this workspace file?', input)
