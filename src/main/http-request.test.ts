@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import dns from 'node:dns'
+import { EventEmitter, once } from 'node:events'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
+import type { HostApproval } from '@widixo/core/shared/bridge'
 import { ApiDesktopTools } from './accounts/api-edit'
 import { assist } from './codex/agent'
 import { Store } from './store'
@@ -41,7 +43,21 @@ async function fixture(t: TestContext) {
   return { store, command, received }
 }
 
-test('Codex and API edits require an independent desktop decision for every request even with full access', async (t) => {
+function desktop(profile: string) {
+  const events = new EventEmitter()
+  const approvals = new HostApprovals((request) => {
+    if (request) events.emit('review', request)
+  }, profile)
+  const review = async (operation: Promise<unknown>): Promise<HostApproval> =>
+    approvals.pending ??
+    Promise.race([
+      once(events, 'review').then(([request]) => request),
+      operation.then(() => assert.fail('Expected a desktop approval.')),
+    ])
+  return { approvals, review }
+}
+
+test('Allow once and denial keep later Codex and API requests subject to review even with full access', async (t) => {
   const { store, command, received } = await fixture(t)
   assert.ok(!dynamicTools(true).some(({ name }) => name === command.tool))
   for (const Client of [Tools, ApiDesktopTools]) {
@@ -52,10 +68,10 @@ test('Codex and API edits require an independent desktop decision for every requ
     await assert.rejects(edit.execute(command, t.signal))
     edit.startAgent()
     await assert.rejects(edit.execute(command, t.signal))
-    const approvals = new HostApprovals(() => {})
+    const { approvals, review } = desktop(store.root)
     edit.confirmHost = approvals.request
     const first = edit.execute(command, t.signal)
-    const pending = approvals.pending!
+    const pending = await review(first)
     assert.ok(pending.detail.includes(command.args.url))
     assert.match(pending.detail, /private-body/)
     assert.match(pending.detail, /application\/json/)
@@ -67,16 +83,79 @@ test('Codex and API edits require an independent desktop decision for every requ
     received.length = 0
 
     const second = edit.execute(command, t.signal)
-    assert.notEqual(approvals.pending!.id, pending.id)
-    approvals.answer(approvals.pending!.id, false)
+    const again = await review(second)
+    assert.notEqual(again.id, pending.id)
+    assert.throws(() => approvals.answer(again.id, false, true))
+    approvals.answer(again.id, false)
     await assert.rejects(second)
     const abort = new AbortController()
     const third = edit.execute(command, abort.signal)
+    await review(third)
     abort.abort()
     await assert.rejects(third)
     assert.equal(approvals.pending, null)
     assert.deepEqual(received, [])
   }
+})
+
+test('Allow always survives restart on the same origin and profile until cleared', async (t) => {
+  const { store, command, received } = await fixture(t)
+  const other = await fixture(t)
+  const first = desktop(store.root)
+  const edit = new Tools(store)
+  edit.startAgent()
+  edit.confirmHost = first.approvals.request
+  const post = edit.execute(command, t.signal)
+  const pending = await first.review(post)
+  first.approvals.answer(pending.id, true, true)
+  await post
+  assert.throws(() => first.approvals.answer(pending.id, true, true))
+
+  const api = new ApiDesktopTools(store)
+  api.startAgent()
+  api.confirmHost = new HostApprovals((request) => {
+    if (request) assert.fail('Expected the desktop to remember the origin.')
+  }, store.root).request
+  const { url } = command.args
+  await api.execute(
+    {
+      tool: command.tool,
+      args: { ...command.args, method: 'PATCH', url: url + '/another?query=1', body: '{}' },
+    },
+    t.signal,
+  )
+  assert.deepEqual(received, [
+    'POST /private-path application/json ' + command.args.body,
+    'PATCH /private-path/another?query=1 application/json {}',
+  ])
+
+  async function deny(host: ReturnType<typeof desktop>, target: string) {
+    api.confirmHost = host.approvals.request
+    const operation = api.execute({ ...command, args: { ...command.args, url: target } }, t.signal)
+    const request = await host.review(operation)
+    host.approvals.answer(request.id, false)
+    await assert.rejects(operation, /declined/)
+  }
+  const next = desktop(store.root)
+  await deny(next, other.command.args.url)
+  await deny(next, url.replace('127.0.0.1', 'localhost'))
+  await deny(next, url.replace('http:', 'https:'))
+  await deny(desktop(other.store.root), url)
+  next.approvals.clearHttpApprovals()
+  await deny(next, url)
+  await deny(desktop(store.root), url)
+  assert.equal(received.length, 2)
+  assert.deepEqual(other.received, [])
+})
+
+test('Allow always is unavailable for other host actions', async (t) => {
+  const { store } = await fixture(t)
+  const { approvals, review } = desktop(store.root)
+  const job = approvals.request({ title: 'Run script?', detail: 'console.log(1)' }, t.signal)
+  const pending = await review(job)
+  assert.throws(() => approvals.answer(pending.id, true, true))
+  approvals.answer(pending.id, false)
+  assert.equal(await job, false)
 })
 
 test('a public hostname resolving to the desktop cannot reach a local endpoint', async (t) => {

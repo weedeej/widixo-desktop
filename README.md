@@ -88,7 +88,9 @@ Open Assistant on the desktop or a paired phone. Type a prefix or tap its button
 
 Ask Assistant to call an endpoint directly. For example, “POST the current timeline as JSON to http://localhost:8080/cut and tell me the response status.” Localhost refers to the desktop, even when you ask from a paired phone.
 
-Review the method, URL, headers and body on Desktop before each request, including with Full access enabled. The assistant receives the response. Use HTTPS for sensitive data and keep credentials out of requests. For a private network service, use its IP address. Widixo checks other hostnames for public addresses and does not follow redirects.
+Review the method, URL, headers and body on Desktop. **Allow once** sends only that request. **Allow always** permits future requests with any method, path or body to the same origin (scheme, host and port). This applies across projects and paired devices in the current Desktop profile. Choose **Settings → Data sharing → Clear HTTP approvals** on Desktop to reset all remembered origins. Full access alone does not approve HTTP requests.
+
+The assistant receives the response. Use HTTPS for sensitive data and keep credentials out of requests. For a private network service, use its IP address. Widixo checks other hostnames for public addresses and does not follow redirects.
 
 ### UI Libraries
 

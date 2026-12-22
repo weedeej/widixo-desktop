@@ -189,6 +189,16 @@ function approvals(controller: Controller) {
   })
   return {
     changed: () => changed,
+    async withoutApproval<T>(request: Promise<T>) {
+      const unexpected = new Promise<never>((_, reject) => {
+        receive = () => reject(new Error('Unexpected desktop approval'))
+      })
+      try {
+        return await Promise.race([request, unexpected])
+      } finally {
+        receive = undefined
+      }
+    },
     async review<T>(request: Promise<T>, decide: (action: HostApproval) => boolean | Promise<void>) {
       const approval = new Promise<HostApproval>((resolve) => {
         receive = resolve
@@ -904,6 +914,8 @@ test('a paired assistant waits for desktop approval before sending an HTTP reque
       }
       assert.equal(path, '/completion')
       if (requested) {
+        if (JSON.stringify(data.messages).includes('HTTP request declined'))
+          return { choices: [{ message: { content: 'Declined.' } }] }
         assert.match(JSON.stringify(data.messages), /receipt-from-endpoint/)
         return { choices: [{ message: { content: 'Received.' } }] }
       }
@@ -922,22 +934,41 @@ test('a paired assistant waits for desktop approval before sending an HTTP reque
   await pair()
   assert.equal((await command('http_request', args)).status, 403)
   const review = approvals(controller)
-  const response = await review.review(
-    command('assist', { prompt: 'Post the requested data to the webhook.' }),
-    async (action) => {
-      assert.ok(action.detail.includes(args.url))
-      assert.ok(action.detail.includes(args.body))
-      const pending = (await send('/events?since=0')).bytes.toString()
-      assert.ok(!pending.includes(action.id))
-      assert.ok(!pending.includes(args.body))
-      assert.equal((await command('answer_host_approval', { id: action.id, accept: true })).status, 403)
-      assert.deepEqual(received, [])
-      await controller.command('answer_host_approval', { id: action.id, accept: true })
-    },
-  )
+  const post = () => {
+    requested = false
+    return command('assist', { prompt: 'Post the requested data to the webhook.' })
+  }
+  const response = await review.review(post(), async (action) => {
+    assert.ok(action.detail.includes(args.url))
+    assert.ok(action.detail.includes(args.body))
+    const pending = (await send('/events?since=0')).bytes.toString()
+    assert.ok(!pending.includes(action.id))
+    assert.ok(!pending.includes(args.body))
+    assert.equal((await command('answer_host_approval', { id: action.id, accept: true })).status, 403)
+    const remember = { id: action.id, accept: true, always: true }
+    assert.equal((await command('answer_host_approval', remember)).status, 403)
+    assert.deepEqual(received, [])
+    await controller.command('answer_host_approval', { id: action.id, accept: true })
+  })
   assert.equal(response.status, 200)
   assert.deepEqual(received, ['POST /hook ' + args.body])
   assert.equal((await command('state')).value().messages.at(-1).text, 'Received.')
+
+  // Allow once still requires a fresh decision. Only Desktop may remember or clear it.
+  args.body = 'second-payload'
+  await review.review(post(), async ({ id }) => {
+    assert.equal(received.length, 1)
+    await controller.command('answer_host_approval', { id, accept: true, always: true })
+  })
+  assert.equal((await command('clear_http_approvals')).status, 403)
+  args.url += '/next'
+  args.body = 'another-payload'
+  assert.equal((await review.withoutApproval(post())).status, 200)
+  assert.deepEqual(received.slice(1), ['POST /hook second-payload', 'POST /hook/next another-payload'])
+  await controller.command('clear_http_approvals', {})
+  await review.review(post(), () => false)
+  assert.equal(received.length, 3)
+  assert.equal((await command('state')).value().messages.at(-1).text, 'Declined.')
 })
 
 test('a paired editor uses the desktop API model without gaining account or provider controls', async (t) => {

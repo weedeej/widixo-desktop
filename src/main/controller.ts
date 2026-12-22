@@ -86,12 +86,7 @@ export class Controller {
       // OS notification availability must not change the result of an edit.
     }
   })
-  // Keep code, decision IDs and responses on the trusted desktop window.
-  private approvals = new HostApprovals((value) => {
-    this.notifications.observe({ type: 'host_approval', value })
-    if (!this.window.isDestroyed())
-      this.window.webContents.send('change', { type: 'host_approval', value } satisfies Event)
-  })
+  private readonly approvals: HostApprovals
   private guidance?: Guidance
   private apiEdit?: ApiEdit
   private readonly providers?: DesktopProviders
@@ -118,6 +113,12 @@ export class Controller {
         account.request(path, body, signal),
       )
     this.tools = new Tools(store)
+    // Keep code, HTTP details, decision IDs and responses on the trusted desktop.
+    this.approvals = new HostApprovals((value) => {
+      this.notifications.observe({ type: 'host_approval', value })
+      if (!this.window.isDestroyed())
+        this.window.webContents.send('change', { type: 'host_approval', value } satisfies Event)
+    }, dirname(store.root))
     this.extensions = new Extensions(dirname(store.root))
     this.companion = new CompanionHost(
       this,
@@ -475,7 +476,13 @@ export class Controller {
         case 'pending_host_approval':
           return this.approvals.pending
         case 'answer_host_approval':
-          return this.approvals.answer(z.uuid().parse(a.id), z.boolean().parse(a.accept))
+          return this.approvals.answer(
+            z.uuid().parse(a.id),
+            z.boolean().parse(a.accept),
+            z.boolean().optional().parse(a.always),
+          )
+        case 'clear_http_approvals':
+          return this.approvals.clearHttpApprovals()
         case 'host_access': {
           if (this.task) throw new Error('Wait for the current task or stop it first.')
           store.configure({ hostAccess: z.enum(['ask', 'full']).parse(a.mode) })
