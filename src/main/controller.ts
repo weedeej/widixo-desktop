@@ -49,6 +49,7 @@ import { HostApprovals } from './workshop/approvals'
 import { CompanionHost } from './companion/host'
 import { Trust } from './companion/trust'
 import { UpdateService } from './updates/service'
+import { openFeedback } from './feedback'
 import { Dependencies } from './dependencies/manager'
 
 const name = z.string().trim().min(1).max(80)
@@ -472,6 +473,8 @@ export class Controller {
     }
     if (!phone)
       switch (tool) {
+        case 'open_feedback':
+          return openFeedback(a, (url) => shell.openExternal(url))
         case 'library_open':
           return shell.openExternal('https://www.npmjs.com/package/' + libraryName.parse(a.name))
         case 'pending_host_approval':
@@ -524,23 +527,25 @@ export class Controller {
           return this.updates.ready()
         case 'check_update':
         case 'choose_updates':
-          return this.updates.check(this.window, tool === 'choose_updates')
+          return this.updates.check(this.window, tool === 'choose_updates', a.manual === true)
         case 'apply_update':
           if (this.companion.busy)
             throw new Error('Wait for the phone transfer to finish before updating.')
-          return this.job('Verifying update', async (signal, progress) => {
-            const version = await this.updates.stage(z.string().parse(a.version), signal, progress)
-            signal.throwIfAborted()
-            if (this.companion.busy)
-              throw new Error('Wait for the phone transfer to finish before restarting.')
-            this.restarting = true
-            try {
-              await this.updates.restart(version)
-            } catch (error) {
-              this.restarting = false
-              throw error
-            }
-          })
+          return this.job(
+            this.updates.standalone ? 'Downloading update' : 'Verifying update',
+            async (signal, progress) => {
+              try {
+                return await this.updates.apply(z.string().parse(a.version), signal, progress, () => {
+                  if (this.companion.busy)
+                    throw new Error('Wait for the phone transfer to finish before restarting.')
+                  this.restarting = true
+                })
+              } catch (error) {
+                this.restarting = false
+                throw error
+              }
+            },
+          )
         case 'open_workshop': {
           const error = await shell.openPath(await workspaceRoot(store))
           if (error) throw new Error('Could not open the project folder.')

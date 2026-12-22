@@ -788,6 +788,7 @@ test('a matching desktop approval is required and a revoked device loses access'
     'check_update',
     'choose_updates',
     'apply_update',
+    'open_feedback',
     'editor_ready',
     'reveal',
     'login',

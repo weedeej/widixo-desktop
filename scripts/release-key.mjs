@@ -1,8 +1,15 @@
-import { createPrivateKey, createPublicKey, generateKeyPairSync, sign } from 'node:crypto'
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from 'node:crypto'
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
+import { createReadStream, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+
+export async function describeFile(file) {
+  const hash = createHash('sha256')
+  const stream = createReadStream(file)
+  for await (const data of stream) hash.update(data)
+  return { size: stream.bytesRead, sha256: hash.digest('hex') }
+}
 
 // This key signs our desktop releases and UI payloads. It is never copied
 // into dist, the Android project or the update feed.

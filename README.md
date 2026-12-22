@@ -2,6 +2,8 @@
 
 # Widixo
 
+[![All-time downloads · Download the latest Widixo Standard Setup for Windows](https://img.shields.io/github/downloads/weedeej/widixo-desktop/total?label=all-time%20downloads)](https://github.com/weedeej/widixo-desktop/releases/latest/download/Widixo-Standard-Setup.exe "Download the latest Widixo Standard Setup for Windows")
+
 A video editor with a persistent timeline, an editing assistant and deterministic rendering. You can change any cut in the inspector, undo it or restore a saved checkpoint.
 
 ![Afterglow in Widixo with a multitrack timeline and a draft request to cut on the next beat](docs/screenshots/editor.png)
@@ -10,7 +12,7 @@ This repository contains the Windows editor and its pairing server. The only sib
 
 ## Run
 
-Choose a Windows x64 edition from a trusted release. **Standard** lets you edit as a guest or sign in to sync projects. **Local** opens directly in guest mode with its own library and no Widixo Web connection, sign-in, project sync or account-managed providers. You can install both side by side.
+Choose a Windows x64 edition from the [latest release](https://github.com/weedeej/widixo-desktop/releases/latest). **Standard** lets you edit as a guest or sign in to sync projects. **Local** opens directly in guest mode with its own library and no Widixo Web connection, sign-in, project sync or account-managed providers. You can install both side by side.
 
 | Edition  | Setup                                 | Portable                                 |
 | -------- | ------------------------------------- | ---------------------------------------- |
@@ -25,6 +27,12 @@ Within each edition, Setup and Portable share projects, preferences and verified
 For the separate Companion kit, extract everything into a writable folder and open the top-level `Widixo.exe` in the host folder. Keep its `versions` directory in place. The kit's update manifests carry Widixo's signature.
 
 Manual editing, local analysis, instrumental music, saving creative templates and export work without a Codex account. For assistant edits in either edition, install Codex CLI (`npm install -g @openai/codex`) and link it in Settings. Widixo uses your existing CLI login or starts its browser sign-in. Standard also supports saved API providers after Widixo sign-in. Set `CUTLINE_CODEX` to the absolute path of a native Codex executable for a custom installation. The [app-server interface](https://developers.openai.com/codex/app-server/) uses experimental dynamic tools.
+
+## Feedback
+
+Press **?** and choose **Send feedback** beside **Replay tour**. Enter a title and description, then choose **Review public issue on GitHub**. Check both fields in your browser. Only submitting on GitHub makes the issue public.
+
+The [Core dialog](https://github.com/weedeej/widixo-core/blob/main/src/ui/Dialogs.tsx) uses [Desktop](src/main/controller.ts) to open the [prefilled issue](src/main/feedback.ts). Paired Android, the PWA and standalone Web do not show this action.
 
 ## Widixo account
 
@@ -185,7 +193,12 @@ Assistant can also consult up to three independent read-only Codex reviewers at 
 
 ## Updates
 
-For Setup and Portable, close Widixo and choose the new download for the same edition. Run the installer or extract the ZIP into a fresh folder. Standard upgrades the original Widixo installation. You can check the running version beside the **Settings** title. On a paired Android or web companion, tap the sliders beside **Export** to see the companion editor version.
+Check the version beside the **Settings** title. If you use Setup or Portable 0.10.26 or earlier, update manually once. Close Widixo and choose the [latest download](https://github.com/weedeej/widixo-desktop/releases/latest) for the same edition. Run Setup or extract the Portable ZIP into a fresh folder.
+
+Standard and Local check GitHub Releases when the project loads at startup and every five minutes afterward. Click **Update to …** in the title bar or select **Settings → Desktop updates → Check for updates**. Widixo checks the signed release details, selects the matching edition and package, and waits for you to start the download. It verifies the file size and SHA-256 digest before opening the installer or showing the ZIP.
+
+- **Setup** — Save unfinished work, then click **Download and install**. Widixo closes and opens the interactive installer.
+- **Portable** — Click **Download ZIP**. Widixo shows the verified ZIP in Downloads. Close the old app and extract the ZIP into a fresh folder.
 
 The Companion kit launcher checks its local release folder on startup and every five minutes. Choose **Settings → Desktop updates → Check for updates** to check immediately. New versions also appear in the title bar. Save any unfinished text, finish transfers or renders, then choose **Update and restart**. The launcher waits for the new editor to load a project before switching versions. If verification or startup fails, the previous version reopens. Your project library and device settings live outside the installation.
 
@@ -194,6 +207,12 @@ The Companion kit launcher watches the parent `release` folder. If you move the 
 For developers, increment the package version for each distribution. Keep `cutline.androidVersionCode` unchanged for editor and host changes. Increase it for native Android releases. Increase `cutline.bridge` when the editor requires an incompatible native API, and ship a new native version at the same time. Run `npm run companion` to create a signed host, publish the local feed and build the companion. The first build creates the permanent desktop installation. Later releases leave it running. Use `npm run build` for iterative work.
 
 Back up the private update key in `%USERPROFILE%\.cutline\signing\updates.pem` and the separate Android signing keystore in `../widixo-companion/android/.signing/debug.jks`. Keep both outside release archives and source control. Use `CUTLINE_RELEASE_KEY` to supply an existing private RSA key on another build computer. Losing the update key breaks update continuity.
+
+### Update paths
+
+Core provides the [update controls](https://github.com/weedeej/widixo-core/blob/main/src/ui/Updates.tsx). The [Desktop update service](src/main/updates/service.ts) selects the [GitHub updater](src/main/updates/github.ts) for standalone Windows builds and the [signed folder feed](src/main/updates/desktop.ts) for the Companion kit. Verify each edition offers only its matching package and rejects a changed file. Check the kit separately with a signed host folder.
+
+Only Desktop handles Windows downloads. The paired Android app gets signed editor updates from the [kit host](src/main/companion/updates.ts). Reload the paired PWA after updating its host. On either client, tap the sliders beside **Export** to check the editor version. Standalone Web receives its editor from the deployed site. Reload it and check the version in **Settings**.
 
 ## Web companion (PWA)
 
@@ -314,7 +333,9 @@ npm ci
 npm run downloads
 ```
 
-`npm run downloads` builds both editions and writes the [four files listed above](#run) to `release/` in one pass. No edition flags, account configuration or Web deployment are required. Run `npm ci` again after Core changes.
+`npm run downloads` builds both editions and writes the [four versioned files](#run) to `release/` in one pass. No edition flags, account configuration or Web deployment are required. Run `npm ci` again after Core changes.
+
+For the GitHub Release tagged `v<version>`, attach all four versioned files and the generated `Widixo-Standard-Setup.exe`. This copy of the Standard installer keeps the README download link stable. Append the exact comment from `release/Widixo-GitHub-Update-<version>.md` to the release notes once. Keep it in the notes when editing the release. The updater reads the signed manifest there, so checks do not count as downloads. Publish as the latest stable release after verifying the uploaded files.
 
 For Standard development, `npm start` launches the editor, `npm run build` checks types and produces the editor and native render worker, and `npm run package` creates the unpacked Windows app at `release/Widixo/Widixo.exe`.
 

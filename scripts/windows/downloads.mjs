@@ -4,6 +4,7 @@ import { copyFile, readFile, readdir, rename, writeFile } from 'node:fs/promises
 import { dirname, join, relative, resolve } from 'node:path'
 import { Resvg } from '@resvg/resvg-js'
 import { Data } from 'resedit'
+import { describeFile, releaseKey } from '../release-key.mjs'
 import { companyName, legalCopyright } from './publisher.mjs'
 
 // The compiler is a build tool only. The digest is from the upstream release.
@@ -69,6 +70,20 @@ async function prepareRemoval(stage, version, productName) {
   await writeFile(join(stage, 'remove.nsh'), removal.join('\n'))
 }
 
+// The badge needs a stable filename. The updater verifies the versioned assets
+// using the signed comment in the release body, so checks don't count as downloads.
+export async function prepareGitHubRelease(stage, version, downloads) {
+  const { signManifest } = await releaseKey()
+  const files = []
+  for (const name of downloads) files.push({ name, ...(await describeFile(join(stage, name))) })
+  const signed = signManifest({ schema: 1, version, files })
+  const notes = `Widixo-GitHub-Update-${version}.md`
+  const alias = 'Widixo-Standard-Setup.exe'
+  await copyFile(join(stage, `Widixo-Standard-Setup-${version}.exe`), join(stage, alias))
+  await writeFile(join(stage, notes), `<!-- widixo-update:${signed} -->\n`)
+  return [alias, notes]
+}
+
 export async function buildDownloads(stage, version, editions) {
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Expected a numeric Widixo release.')
   const run = { cwd: stage, windowsHide: true, stdio: 'inherit' }
@@ -103,7 +118,8 @@ export async function buildDownloads(stage, version, editions) {
     execFileSync('7z.exe', ['t', '-bso0', '-bsp0', portable], run)
     downloads.push(setup, portable)
   }
-  for (const name of downloads) {
+  const extra = await prepareGitHubRelease(stage, version, downloads)
+  for (const name of [...downloads, ...extra]) {
     const target = join(dirname(stage), name)
     await rename(join(stage, name), target)
     console.log('Built ' + target)

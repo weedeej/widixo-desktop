@@ -1,21 +1,16 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream, existsSync } from 'node:fs'
-import { cp, readFile, readdir, writeFile, rename, stat, copyFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { cp, readFile, readdir, writeFile, rename, copyFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { releaseKey } from './release-key.mjs'
+import { describeFile, releaseKey } from './release-key.mjs'
 import { buildLauncher } from './launcher/build.mjs'
 
-async function describe(file) {
-  const hash = createHash('sha256')
-  for await (const data of createReadStream(file)) hash.update(data)
-  return { size: (await stat(file)).size, sha256: hash.digest('hex') }
-}
 async function inventory(dir, prefix = '') {
   const files = []
   for (const entry of await readdir(join(dir, prefix), { withFileTypes: true })) {
     const path = prefix + entry.name
     if (entry.isDirectory()) files.push(...(await inventory(dir, path + '/')))
-    else if (entry.isFile()) files.push({ path, ...(await describe(join(dir, path))) })
+    else if (entry.isFile()) files.push({ path, ...(await describeFile(join(dir, path))) })
     else throw new Error('Do not package linked files: ' + path)
   }
   return files
@@ -62,7 +57,7 @@ export async function publish(installer, version) {
     version,
     revision,
     bridge: cutline.bridge,
-    apk: { versionCode: meta.versionCode, version, ...(await describe(apk)) },
+    apk: { versionCode: meta.versionCode, version, ...(await describeFile(apk)) },
     files,
   })
   await writeLatest(join(dist, 'companion-update.json'), phone)

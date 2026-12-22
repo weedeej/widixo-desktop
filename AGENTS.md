@@ -34,6 +34,8 @@ Review and commit task changes separately in each affected repo. Push to the con
 
 For every approved Desktop release, unless the user narrows the scope, attach the Standard and Local Setup EXEs and Portable ZIPs to the matching `widixo-desktop` GitHub Release for the verified commit. Compare each uploaded file’s name, size and SHA-256 digest with its local build and link all four downloads. Preserve the repository’s public visibility.
 
+Include the generated `Widixo-Standard-Setup.exe` in the same release for the README badge. Verify it matches the versioned Standard installer. Append the exact signed comment from `release/Widixo-GitHub-Update-<version>.md` once to the release notes. Keep the Markdown file local. Verify that the updater can read the published notes and the badge downloads the latest Standard installer.
+
 ## Testing
 
 For each change, add, retain, modify or run only targeted tests of the affected features’ observable behavior. Leave unrelated tests untouched. Do not test implementation details such as private methods, internal call order or source structure.

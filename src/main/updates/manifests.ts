@@ -14,6 +14,7 @@ const length = z
   .max(1024 ** 3)
 const file = z.strictObject({ path: z.string().min(1).max(512), sha256: digest, size: length })
 const envelope = z.strictObject({ payload: z.base64(), signature: z.base64() })
+export const maxManifestBytes = 2 * 1024 ** 2
 
 export function newer(candidate: string, current: string) {
   const [a, b] = [candidate, current].map((v) => version.parse(v).split('.').map(Number))
@@ -26,14 +27,24 @@ export async function readKey(path: string) {
 
 export async function signedFile(path: string, key: KeyObject) {
   const info = await stat(path)
-  if (!info.isFile() || info.size > 2 * 1024 ** 2) throw new Error('Invalid Widixo update file.')
+  if (!info.isFile() || info.size > maxManifestBytes) throw new Error('Invalid Widixo update file.')
   const bytes = await readFile(path)
-  const { payload, signature } = envelope.parse(JSON.parse(bytes.toString('utf8')))
+  return { bytes, body: signedBody(bytes.toString('utf8'), key) }
+}
+export function signedBody(text: string, key: KeyObject): unknown {
+  const { payload, signature } = envelope.parse(JSON.parse(text))
   const buffer = Buffer.from(payload, 'base64')
   if (!verify('sha256', buffer, key, Buffer.from(signature, 'base64')))
     throw new Error('This update was not signed with the Widixo release key.')
-  return { bytes, body: JSON.parse(buffer.toString('utf8')) as unknown }
+  return JSON.parse(buffer.toString('utf8'))
 }
+export const githubManifest = z.strictObject({
+  schema: z.literal(1),
+  version,
+  files: z
+    .array(z.strictObject({ name: z.string(), sha256: digest, size: length.positive() }))
+    .length(4),
+})
 const safe = file.refine(
   ({ path }) =>
     path
