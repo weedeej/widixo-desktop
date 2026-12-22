@@ -1,5 +1,6 @@
 import { dialog, Notification, shell, type BrowserWindow } from 'electron'
 import { AssistantNotifications } from '@widixo/core/shared/assistant-status'
+import { apiEditLimitsSchema } from '@widixo/core/shared/cloud-provider'
 import { existsSync } from 'node:fs'
 import { readdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
@@ -651,6 +652,12 @@ export class Controller {
     }
     if (this.task) throw new Error('Wait for the current task or stop it first.')
     switch (tool) {
+      case 'api_edit_limits': {
+        if (phone || !this.providers?.usesApi || this.providers.busy)
+          throw new Error('Choose an API provider on the desktop first.')
+        store.configure({ apiEditLimits: apiEditLimitsSchema.parse(a) })
+        return
+      }
       case 'media_sharing': {
         if (phone) throw new Error('Media sharing can only be changed on this computer.')
         store.configure(

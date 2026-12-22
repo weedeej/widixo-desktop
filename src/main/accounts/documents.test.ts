@@ -38,6 +38,24 @@ function projects(t: TestContext) {
   return { open, service, parent }
 }
 
+test('API limits survive project sync and stay on the desktop profile that set them', async (t) => {
+  const { open, service } = projects(t)
+  const first = open()
+  const limits = { rounds: 6, actions: 10 }
+  first.store.configure({ apiEditLimits: limits })
+  first.store.rename('Local changes')
+  await first.docs.flush()
+  assert.equal(JSON.parse(service.state.files['library.json']).settings.apiEditLimits, undefined)
+  const other = open('second')
+  assert.equal(other.store.settings.apiEditLimits, undefined)
+  other.store.configure({ apiEditLimits: { rounds: 3 } })
+  other.store.rename('Remote changes')
+  await other.docs.flush()
+  const reopened = open()
+  assert.equal(reopened.store.project.name, 'Remote changes')
+  assert.deepEqual(reopened.store.settings.apiEditLimits, limits)
+})
+
 test('sync preserves exact UI library pins and media-free draft selections across Desktop profiles', async (t) => {
   const { open, service } = projects(t)
   const { store, docs } = open()

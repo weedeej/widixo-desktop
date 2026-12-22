@@ -975,6 +975,72 @@ test('a paired assistant follows desktop access settings when sending an HTTP re
   assert.equal((await command('state')).value().messages.at(-1).text, 'Declined.')
 })
 
+test('the desktop controls limits for paired API edits and shares live usage', async (t) => {
+  const provider = {
+    connected: true,
+    apiId: crypto.randomUUID(),
+    label: 'test.example',
+    models: ['primary'],
+    activeModel: 'primary',
+    defaultModel: 'primary',
+  }
+  const connectionId = crypto.randomUUID()
+  let requests = 0
+  let duringEdit: (() => Promise<void>) | undefined
+  const { controller, store, pair, command, send } = await desktop(t, false, {
+    account: { providers: true },
+    async request(path, data) {
+      if (path === '/provider') {
+        if (data.tool === 'cloud_context') return { output: 4096 }
+        return { provider, connectionId, vision: false, audio: false }
+      }
+      requests++
+      if (requests === 2) {
+        await duringEdit?.()
+        return { choices: [{ message: { content: 'Checked the cut.' } }] }
+      }
+      const call = {
+        id: 'inspect',
+        type: 'function',
+        function: { name: 'get_timeline', arguments: '{}' },
+      }
+      return {
+        choices: [{ message: { tool_calls: [call] } }],
+        usage: { prompt_tokens: 85, completion_tokens: 12, prompt_tokens_details: { cached_tokens: 5 } },
+      }
+    },
+  })
+  const limits = { rounds: 2, actions: 1 }
+  await assert.rejects(controller.command('api_edit_limits', limits), /API provider/)
+  await controller.command('cloud_use', { id: provider.apiId })
+  await controller.command('api_edit_limits', limits)
+  for (const invalid of [{ rounds: 0 }, { actions: 1.5 }, { hostAccess: 'full' }])
+    await assert.rejects(controller.command('api_edit_limits', invalid))
+  await pair()
+  assert.equal((await command('api_edit_limits', {})).status, 403)
+  assert.deepEqual((await command('state')).value().settings.apiEditLimits, limits)
+  duringEdit = async () => {
+    await assert.rejects(controller.command('api_edit_limits', {}), /current task/)
+    const { events } = (await send('/events?since=0')).value()
+    const progress = events.find((event: Event) => event.type === 'progress')
+    assert.deepEqual(progress.value.apiUsage, {
+      rounds: 2,
+      toolCalls: 1,
+      input: 85,
+      output: 12,
+      cached: 5,
+    })
+  }
+  assert.equal((await command('assist', { prompt: 'Check my cut.' })).status, 200)
+  assert.equal(store.messages.at(-1)?.text, 'Checked the cut.')
+  await controller.command('api_edit_limits', { rounds: 1 })
+  await command('assist', { prompt: 'Check again.' })
+  assert.equal(requests, 3)
+  assert.ok(store.messages.some((message) => /round limit/.test(message.text)))
+  await controller.command('api_edit_limits', {})
+  assert.deepEqual(new Store(store.root).settings.apiEditLimits, {})
+})
+
 test('a paired editor uses the desktop API model without gaining account or provider controls', async (t) => {
   const id = crypto.randomUUID()
   const connectionId = crypto.randomUUID()
