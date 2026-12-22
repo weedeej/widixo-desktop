@@ -330,6 +330,7 @@ export async function assist(
         tool === 'search_youtube' ||
         tool === 'import_youtube' ||
         tool === 'import_url' ||
+        tool === 'http_request' ||
         Object.hasOwn(workshopTools, tool) ||
         Object.hasOwn(referenceTools, tool) ||
         Object.hasOwn(agentTools, tool) ||

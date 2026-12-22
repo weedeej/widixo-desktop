@@ -1,15 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import dns from 'node:dns'
 import { createWriteStream } from 'node:fs'
 import { mkdir, mkdtemp, rename, rm, unlink } from 'node:fs/promises'
 import type { IncomingMessage } from 'node:http'
 import https from 'node:https'
-import { isIP, type LookupFunction } from 'node:net'
 import { basename, join } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { Address4, Address6 } from 'ip-address'
 import type { Media } from '@widixo/core/shared/model'
+import { checkedLookup, parseAddress } from './network-address'
 import { probeMedia } from './perception'
 import { run } from './process'
 import type { Store } from './store'
@@ -19,28 +17,10 @@ const publicLink = 'Choose a direct, public HTTPS media link without embedded cr
 const tooLarge = 'File exceeds 8 GiB.'
 class ImportError extends Error {}
 
-function isPublic(address: string) {
-  switch (isIP(address)) {
-    case 4:
-      return new Address4(address).isGlobal()
-    case 6:
-      return new Address6(address).isGlobal()
-    default:
-      return false
-  }
-}
-
-// Validate the exact records used by the socket. A separate DNS preflight
-// would allow a second lookup to return a different, private address.
-const publicLookup: LookupFunction = (hostname, options, callback) => {
-  dns.lookup(hostname, { ...options, all: true }, (error, records) => {
-    if (error) return callback(error, '')
-    if (!records.length || records.some(({ address }) => !isPublic(address)))
-      return callback(new ImportError(publicLink), '')
-    if (options.all) callback(null, records)
-    else callback(null, records[0].address, records[0].family)
-  })
-}
+const publicLookup = checkedLookup(
+  (ip) => ip.isGlobal(),
+  () => new ImportError(publicLink),
+)
 
 async function openMedia(input: string, signal: AbortSignal) {
   let url = URL.parse(input)
@@ -51,8 +31,8 @@ async function openMedia(input: string, signal: AbortSignal) {
     if (!url || url.protocol !== 'https:' || url.username || url.password)
       throw new ImportError(publicLink)
     // Literal addresses bypass Node's lookup hook.
-    const host = url.hostname.replace(/^\[|\]$/g, '')
-    if (isIP(host) && !isPublic(host)) throw new ImportError(publicLink)
+    const ip = parseAddress(url.hostname.replace(/^\[|\]$/g, ''))
+    if (ip && !ip.isGlobal()) throw new ImportError(publicLink)
     const target = url
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
       https

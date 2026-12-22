@@ -1,6 +1,8 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, X509Certificate } from 'node:crypto'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
 import { request } from 'node:https'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -860,6 +862,82 @@ test('an upload becomes a seekable project source and handles expire on project 
   store.create('Other project')
   assert.equal((await send(url)).status, 404)
   assert.equal((await send('/media/' + otio.file)).status, 404)
+})
+
+test('a paired assistant waits for desktop approval before sending an HTTP request', async (t) => {
+  const received: string[] = []
+  const endpoint = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    received.push(req.method + ' ' + req.url + ' ' + body)
+    res.setHeader('Content-Type', 'text/plain')
+    res.end('receipt-from-endpoint')
+  })
+  endpoint.listen(0, '127.0.0.1')
+  await once(endpoint, 'listening')
+  t.after(() => {
+    endpoint.close()
+  })
+  const address = endpoint.address()
+  assert.ok(address && typeof address === 'object')
+  const args = {
+    method: 'POST',
+    url: 'http://127.0.0.1:' + address.port + '/hook',
+    body: 'review-only-payload',
+  }
+  const provider = {
+    connected: true,
+    apiId: crypto.randomUUID(),
+    label: 'test.example',
+    models: ['primary'],
+    activeModel: 'primary',
+    defaultModel: 'primary',
+  }
+  const connectionId = crypto.randomUUID()
+  let requested = false
+  const { controller, pair, command, send } = await desktop(t, false, {
+    account: { providers: true },
+    async request(path, data) {
+      if (path === '/provider') {
+        if (data.tool === 'cloud_context') return { output: 4096 }
+        return { provider, connectionId, vision: false, audio: false }
+      }
+      assert.equal(path, '/completion')
+      if (requested) {
+        assert.match(JSON.stringify(data.messages), /receipt-from-endpoint/)
+        return { choices: [{ message: { content: 'Received.' } }] }
+      }
+      requested = true
+      assert.match(JSON.stringify(data.tools), /"http_request"/)
+      const call = {
+        id: 'post',
+        type: 'function',
+        function: { name: 'http_request', arguments: JSON.stringify(args) },
+      }
+      return { choices: [{ message: { content: null, tool_calls: [call] } }] }
+    },
+  })
+  await controller.command('cloud_use', { id: provider.apiId })
+  await controller.command('host_access', { mode: 'full' })
+  await pair()
+  assert.equal((await command('http_request', args)).status, 403)
+  const review = approvals(controller)
+  const response = await review.review(
+    command('assist', { prompt: 'Post the requested data to the webhook.' }),
+    async (action) => {
+      assert.ok(action.detail.includes(args.url))
+      assert.ok(action.detail.includes(args.body))
+      const pending = (await send('/events?since=0')).bytes.toString()
+      assert.ok(!pending.includes(action.id))
+      assert.ok(!pending.includes(args.body))
+      assert.equal((await command('answer_host_approval', { id: action.id, accept: true })).status, 403)
+      assert.deepEqual(received, [])
+      await controller.command('answer_host_approval', { id: action.id, accept: true })
+    },
+  )
+  assert.equal(response.status, 200)
+  assert.deepEqual(received, ['POST /hook ' + args.body])
+  assert.equal((await command('state')).value().messages.at(-1).text, 'Received.')
 })
 
 test('a paired editor uses the desktop API model without gaining account or provider controls', async (t) => {

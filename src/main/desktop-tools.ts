@@ -1,6 +1,7 @@
 import { unlink } from 'node:fs/promises'
 import { dirname, extname } from 'node:path'
 import { z } from 'zod'
+import { httpRequestTool } from '@widixo/core/shared/http-request'
 import type { Result, Tools } from './tools'
 import { agentTools } from './codex/subagents'
 import { runSpecialists, specialistsTools } from './codex/specialists'
@@ -8,12 +9,14 @@ import { reference, referenceTools } from './workshop/references'
 import { workshopTools } from './workshop/tools'
 import { importYoutube, searchYoutube, youtubeInput, youtubeSearchInput } from './youtube'
 import { downloadMedia } from './url-media'
+import { requestFromDesktop } from './http-request'
 
 export { Subagents } from './codex/subagents'
 export { Workshop } from './workshop/tools'
 
-// Only the desktop has local code execution, live network tools and its CLI.
+// Desktop hosts the CLI, local code execution and native network requests.
 export const assistantTools = {
+  http_request: httpRequestTool,
   ...workshopTools,
   ...referenceTools,
   ...specialistsTools,
@@ -55,6 +58,11 @@ export async function execute(
   progress: (fraction: number) => void,
 ): Promise<Result> {
   const { store, workshop, specialists } = tools
+  if (key === 'http_request') {
+    if (!tools.context || !tools.confirmHost)
+      throw new Error('An active editing assistant and desktop approval are required.')
+    return requestFromDesktop(args, signal, tools.confirmHost)
+  }
   if (key === 'import_url') {
     if (!args.url || args.handle) throw new Error('Choose one direct media link.')
     const media = await downloadMedia(args.url, store, signal, progress)

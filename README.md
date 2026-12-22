@@ -84,6 +84,12 @@ Open Assistant on the desktop or a paired phone. Type a prefix or tap its button
 - `@` selects a project source, an individual timeline clip, an enabled UI library or an enabled MCP server. Widixo resolves the mention to an ID before sending. Mentioned visual sources get priority in the initial storyboard samples. Other project context remains available.
 - `$` selects editing guidance. Assistant can reuse relevant guides in follow-ups. Try `$remotion-audio`. Selected instructions go to Codex with the request. Skills work without MCP.
 
+### HTTP requests
+
+Ask Assistant to call an endpoint directly. For example, “POST the current timeline as JSON to http://localhost:8080/cut and tell me the response status.” Localhost refers to the desktop, even when you ask from a paired phone.
+
+Review the method, URL, headers and body on Desktop before each request, including with Full access enabled. The assistant receives the response. Use HTTPS for sensitive data and keep credentials out of requests. For a private network service, use its IP address. Widixo checks other hostnames for public addresses and does not follow redirects.
+
 ### UI Libraries
 
 Click the puzzle piece beside the theme and settings controls, or open **Settings → UI Libraries**. Search the public npm registry, click a package name to inspect it on npm, and review its exact version before choosing **Install**. The desktop needs Node.js and npm for installation and custom rendering. Use packages you trust. An installed package can execute code when a composition imports it. Libraries that require their own build pipeline or interactive browser input may need adaptation.

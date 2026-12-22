@@ -223,6 +223,7 @@ export class ApiEdit {
           signal,
           guidance,
           extractOnly,
+          httpRequests: !extractOnly,
           libraries,
           compositionTools: extractOnly ? undefined : compositionTools,
           createTools: (selection, extract) => {
