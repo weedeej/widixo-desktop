@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import type { Tokens } from '@widixo/core/shared/bridge'
-import type { Media, Project } from '@widixo/core/shared/model'
+import { trackIdOf, tracksOf, type Media, type Project } from '@widixo/core/shared/model'
 import { inspectFrames, inspectTimes } from '../perception/frames'
 import type { Tools } from '../tools'
 import { CodexClient } from './client'
@@ -48,6 +48,7 @@ export function sourceSummary(m: Media, times: number[], project: Project) {
   const nearby = (start: number, end = start) =>
     !times.length || times.some((t) => t >= start - 2 && t <= end + 2)
   const uses = project.timeline.clips.filter((c) => c.mediaId === m.id).slice(0, 12)
+  const tracks = new Map(tracksOf(project.timeline).map((track) => [track.id, track]))
   const { bpm, confidence, beats, sections } = m.music ?? {}
   return {
     mediaId: m.id,
@@ -56,13 +57,12 @@ export function sourceSummary(m: Media, times: number[], project: Project) {
     duration: m.duration,
     times,
     userNotes: m.context?.slice(0, 1000),
-    uses: uses.map(({ start, sourceIn, duration, speed, track }) => ({
-      start,
-      sourceIn,
-      duration,
-      speed,
-      track,
-    })),
+    uses: uses.map((clip) => {
+      const { start, sourceIn, duration, speed, track } = clip
+      const trackId = trackIdOf(clip)
+      const row = tracks.get(trackId)
+      return { start, sourceIn, duration, speed, track, trackId, muted: row?.muted, hidden: row?.hidden }
+    }),
     music: m.music && {
       bpm,
       confidence,

@@ -39,7 +39,6 @@ function Film({ base, shots, titles, scale }: PictureProps) {
   const frame = useCurrentFrame()
   const { width, height, fps } = useVideoConfig()
   const shot = shots.find((s) => s.from <= frame && s.end > frame)
-  const title = titles.find((t) => t.from <= frame && t.end > frame)
   const auto = shot && shot.layout !== 'canvas' && shot.layout !== 'full'
   const prints = shot?.layout === 'prints'
   const box = auto ? panelBox(shot, 0, width, height) : { width, height, x: width / 2, y: height / 2 }
@@ -77,7 +76,11 @@ function Film({ base, shots, titles, scale }: PictureProps) {
           }}
         />
       )}
-      {title && <Title title={title} scale={scale} opacity={fade(title)} />}
+      {titles.map((title) =>
+        title.from <= frame && title.end > frame ? (
+          <Title key={title.id} title={title} scale={scale} opacity={fade(title)} />
+        ) : null,
+      )}
     </AbsoluteFill>
   )
 }

@@ -90,7 +90,7 @@ function restoreSelection(story: unknown) {
 // Host tool permissions, paths, render approvals and extension selections must
 // never be inferred from a remote document, even from this user's own browser.
 const document = z.object({
-  version: z.literal(1),
+  version: z.literal([1, 2]),
   timelineLibraries: z
     .record(z.string(), z.object({ key: z.string(), requiredLibraries: requiredLibrariesSchema }))
     .optional(),

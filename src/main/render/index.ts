@@ -176,12 +176,8 @@ async function encode(plan: Plan, project: Project, cwd: string, options: Render
     const plain =
       options.progressive &&
       kind === 'preview' &&
-      !project.timeline.clips.some(
-        (clip) =>
-          clip.start < plan.start + plan.duration &&
-          clip.start + clip.duration > plan.start &&
-          (clip.track === 'title' || clip.scene || clip.transition),
-      )
+      !plan.titles.length &&
+      !plan.windows.some(({ clip }) => clip.scene || clip.transition)
     const { picture, audioSource } = plain
       ? { picture: result, audioSource: result }
       : await composite(project, plan, cwd, result, options)

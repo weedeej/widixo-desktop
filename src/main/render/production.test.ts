@@ -9,7 +9,7 @@ import type { Project } from '@widixo/core/shared/model'
 import { probeMedia } from '../perception'
 import { render } from './index'
 
-test('automatic panels, source time and a gain ramp survive a production preview boundary', async (t) => {
+function prepareProduction() {
   // Exercise the shipped worker and composition, also on a clean checkout.
   const bundle = 'dist/production/worker.cjs'
   const sources = [
@@ -19,6 +19,121 @@ test('automatic panels, source time and a gain ramp survive a production preview
   ]
   if (!existsSync(bundle) || sources.some((path) => statSync(path).mtimeMs > statSync(bundle).mtimeMs))
     execFileSync(process.execPath, ['scripts/production.mjs'])
+}
+
+test('a production preview stacks both titles and resumes the lower scene at its elapsed time', async (t) => {
+  prepareProduction()
+  const dir = await mkdtemp(join(tmpdir(), 'Widixo stacked scenes '))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const source = join(dir, 'action.mp4')
+  execFileSync('ffmpeg', [
+    '-v',
+    'error',
+    '-f',
+    'lavfi',
+    '-i',
+    'color=red:s=160x90:r=8:d=1[a];color=lime:s=160x90:r=8:d=1[b];[a][b]concat=n=2:v=1:a=0',
+    source,
+  ])
+  const media = await probeMedia(source, dir)
+  const timing = { sourceIn: 0, speed: 1, volume: 1, start: 0, duration: 2 }
+  const title = { ...timing, track: 'title' as const, text: 'WIDIXO', fontSize: 16 }
+  const project: Project = {
+    id: 'p',
+    name: 'Scenes',
+    media: [media],
+    timeline: {
+      width: 160,
+      height: 90,
+      fps: 8,
+      renderer: 'production',
+      tracks: [
+        { id: 'title', type: 'title', name: 'Titles' },
+        { id: 'caption', type: 'title', name: 'Caption' },
+        { id: 'cover', type: 'video', name: 'Cutaway' },
+        { id: 'video', type: 'video', name: 'Original' },
+        { id: 'audio', type: 'audio', name: 'Audio' },
+      ],
+      clips: [
+        { ...title, id: 'title', position: 'top' },
+        { ...title, id: 'caption', trackId: 'caption', position: 'bottom' },
+        {
+          ...timing,
+          id: 'scene',
+          track: 'video',
+          mediaId: media.id,
+          effect: 'mono',
+          scene: {
+            layout: 'full',
+            layers: [
+              {
+                id: 'inset',
+                kind: 'media',
+                mediaId: media.id,
+                x: 0.8,
+                y: 0.5,
+                width: 0.25,
+                height: 0.25,
+                start: 0.25,
+                duration: 1.75,
+              },
+              {
+                id: 'dot',
+                kind: 'graphic',
+                graphic: 'circle',
+                color: '#0000ff',
+                x: 0.5,
+                y: 0.5,
+                width: 0.2,
+                height: 0.3,
+                start: 0,
+                duration: 2,
+              },
+            ],
+          },
+        },
+        {
+          ...timing,
+          id: 'cut',
+          track: 'video',
+          trackId: 'cover',
+          mediaId: media.id,
+          start: 0.5,
+          duration: 1,
+        },
+      ],
+    },
+  }
+  const output = join(dir, 'preview.mp4')
+  await render(project, { kind: 'preview', output, time: 0.25, progressive: true })
+  const pixels = execFileSync('ffmpeg', [
+    '-v',
+    'error',
+    '-i',
+    output,
+    '-pix_fmt',
+    'rgb24',
+    '-f',
+    'rawvideo',
+    '-',
+  ])
+  const pixel = (frame: number, x: number, y: number, channel: number) =>
+    pixels[((frame * 90 + y) * 160 + x) * 3 + channel]
+  // The inset turns from red to green while it is hidden by the full-frame shot.
+  assert.ok(pixel(0, 80, 45, 2) > 200 && pixel(0, 128, 45, 0) > 200)
+  assert.ok(pixel(2, 80, 45, 0) > 200 && pixel(9, 80, 45, 0) > 200)
+  assert.ok(pixel(10, 80, 45, 2) > 200 && pixel(10, 128, 45, 1) > 200)
+  for (const y of [0, 60]) {
+    const strip = pixels.subarray((2 * 90 + y) * 160 * 3, (2 * 90 + y + 30) * 160 * 3)
+    assert.ok(
+      strip.some((v, i) => i % 3 === 1 && v > 200),
+      'title at ' + y,
+    )
+  }
+})
+
+test('automatic panels, source time and a gain ramp survive a production preview boundary', async (t) => {
+  prepareProduction()
   const dir = await mkdtemp(join(tmpdir(), 'Widixo production '))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const source = join(dir, 'action.mp4')

@@ -92,6 +92,115 @@ test('a seek into a speed ramp matches the delivered cut and preserves the leadi
   assert.deepEqual(await readFile(path), original)
 })
 
+test('a cutaway covers the picture while video sound and overlapping audio tracks keep their timing', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'Widixo tracks '))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  async function source(name: string, picture: string, frequency: number) {
+    const path = join(dir, name + '.mp4')
+    execFileSync('ffmpeg', [
+      '-v',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      picture,
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=' + frequency + ':duration=2',
+      path,
+    ])
+    return probeMedia(path, dir)
+  }
+  const base = await source(
+    'base',
+    'color=red:s=160x90:r=8:d=1[a];color=lime:s=160x90:r=8:d=1[b];[a][b]concat=n=2:v=1:a=0',
+    440,
+  )
+  const cutaway = await source('cut', 'color=blue:s=160x90:r=8:d=2', 880)
+  const sound = { sourceIn: 0, speed: 1, volume: 1, mediaId: base.id }
+  const project: Project = {
+    id: 'p',
+    name: 'Cutaway',
+    media: [base, cutaway],
+    timeline: {
+      width: 160,
+      height: 90,
+      fps: 8,
+      tracks: [
+        { id: 'title', type: 'title', name: 'Titles' },
+        { id: 'hidden', type: 'video', name: 'Hidden', hidden: true },
+        { id: 'cover', type: 'video', name: 'Cutaway', muted: true },
+        { id: 'video', type: 'video', name: 'Interview' },
+        { id: 'audio', type: 'audio', name: 'Music' },
+        { id: 'effects', type: 'audio', name: 'Effects' },
+      ],
+      clips: [
+        { ...sound, id: 'base', track: 'video', start: 0, duration: 2 },
+        {
+          ...sound,
+          id: 'cut',
+          track: 'video',
+          trackId: 'cover',
+          mediaId: cutaway.id,
+          start: 0.5,
+          duration: 1,
+        },
+        { ...sound, id: 'hidden', track: 'video', trackId: 'hidden', start: 1.5, duration: 0.5 },
+        { ...sound, id: 'bed', track: 'audio', start: 0.5, duration: 1 },
+        { ...sound, id: 'effect', track: 'audio', trackId: 'effects', start: 1, duration: 0.5 },
+      ],
+    },
+  }
+  const output = join(dir, 'movie.mp4')
+  await render(project, { kind: 'final', output })
+  const pixels = execFileSync('ffmpeg', [
+    '-v',
+    'error',
+    '-i',
+    output,
+    '-vf',
+    'scale=1:1,format=rgb24',
+    '-f',
+    'rawvideo',
+    '-',
+  ])
+  assert.equal(pixels.length, 16 * 3)
+  for (let i = 0; i < 16; i++) {
+    const channel = i < 4 ? 0 : i < 12 ? 2 : 1
+    assert.ok(pixels[i * 3 + channel] > 220, 'picture at frame ' + i)
+  }
+  const audio = execFileSync('ffmpeg', [
+    '-v',
+    'error',
+    '-i',
+    output,
+    '-ac',
+    '1',
+    '-ar',
+    '8000',
+    '-f',
+    's16le',
+    '-',
+  ])
+  // These identical, phase-aligned tones audibly add once per active lane.
+  // The cutaway is muted and the hidden source contributes its audio.
+  function level(time: number) {
+    let power = 0
+    for (let i = 0; i < 1600; i++) power += audio.readInt16LE((time * 8000 + i) * 2) ** 2
+    return Math.sqrt(power / 1600)
+  }
+  const solo = level(0.125)
+  assert.ok(solo > 0)
+  for (const [time, count] of [
+    [0.625, 2],
+    [1.125, 3],
+    [1.625, 2],
+  ]) {
+    assert.ok(Math.abs(level(time) / solo - count) < 0.15, 'mix at ' + time)
+  }
+})
+
 test('one-frame titles appear on the exact preview frame and cancellation preserves the prior export', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'cutline titles '))
   t.after(() => rm(dir, { recursive: true, force: true }))

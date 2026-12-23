@@ -21,7 +21,7 @@ export type PictureProps = Pick<Canvas, keyof Canvas> & {
   base: string
   frames: number
   shots: Shot[]
-  titles: (Timing & Pick<Clip, 'text' | 'color' | 'fontSize' | 'position'>)[]
+  titles: (Timing & Pick<Clip, 'id' | 'text' | 'color' | 'fontSize' | 'position'>)[]
 }
 export interface RenderJob {
   kind: 'frame' | 'preview' | 'final'

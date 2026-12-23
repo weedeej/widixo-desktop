@@ -649,6 +649,27 @@ test('library playback previews are seekable, cached, project-scoped and indepen
   for (const handle of handles) assert.equal((await send('/media/' + handle)).status, 404)
 })
 
+test('paired edits address a specific track and reject ambiguous legacy bulk commands', async (t) => {
+  const { pair, command, store } = await desktop(t)
+  await pair()
+  assert.equal((await command('add_title', { text: 'Base' })).status, 200)
+  const added = await command('add_track', { type: 'title', name: 'Overlay' })
+  assert.equal(added.status, 200)
+  const trackId = added.value().data.tracks[0].id
+  const overlay = await command('add_title', { text: 'Top', start: 0, trackId })
+  assert.equal(overlay.status, 200)
+  const state = (await command('state')).value()
+  assert.equal(state.project.timeline.clips[1].trackId, trackId)
+  assert.equal((await command('clear_track', { track: 'title' })).status, 400)
+  assert.equal(store.project.timeline.clips.length, 2)
+  const clear = await command('clear_track', { trackId })
+  assert.equal(clear.value().data.affected, 1)
+  assert.deepEqual(
+    store.project.timeline.clips.map((clip) => clip.text),
+    ['Base'],
+  )
+})
+
 test('companion can compose a source, seek in its WAV and place it on the host timeline', async (t) => {
   const { pair, command, send, store } = await desktop(t)
   await pair()

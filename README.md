@@ -62,7 +62,7 @@ Click a media card in **Media**, or tap a card in **Library** on the companion. 
 
 Open **Media** on desktop or **Library → Media** on Android or the web. Choose **Select**, then pick sources in the order you want. The numbers on the thumbnails show that order. Select a source again to remove it and renumber the rest. On desktop, Ctrl-click toggles a source and Shift-click extends the selection from the last pick. Search to narrow the list. **All shown** and **Clear shown** affect only the current matches. Relink missing files before selecting them.
 
-- **Add to timeline** appends the selection in order on each track. Photos and videos go to Video, and audio files go to Audio. One Undo removes the batch.
+- **Add to timeline** appends photos and videos to the original Video track and audio files to the original Audio track, preserving selection order on each. One Undo removes the batch.
 - **Assistant** puts numbered sources above the message box. Remove any unwanted chips, then describe the edit. Try “Use these shots in order, trim the pauses and keep the last reaction.” The assistant can still see the project context.
 - **Templates** starts a rough cut with the selected media as its source pool. Review the pool before starting.
 
@@ -282,9 +282,15 @@ Consecutive calls to the same editing tool appear in a single activity row with 
 
 ## Timeline controls
 
-Select **⋯** on Titles, Video, or Audio to shift every clip, close gaps, or clear that track. Video and Audio also support a uniform volume. A volume change replaces individual levels. Clearing a track leaves original media in the library. Each of these actions takes one Undo. The assistant has the same operations. Try “Clear the titles and leave the video and audio alone.”
+The original **Titles**, **Video** and **Audio** rows stay visible even when empty. Choose **+** in the timeline to add a track with its first clip at the playhead. To move an existing clip, choose **Move to track** in the Inspector. Extra rows disappear when their last clip leaves.
 
-The **Keyframes** lane beneath Video shows zoom points. Select a diamond to jump to its exact position and open the clip’s Motion controls. A number marks nearby points. Choose one to edit it. Keyframes stay attached to their clip when you move or trim it.
+Clips can overlap across tracks. The top visible video plays beneath all visible titles. Sound mixes from every unmuted video and audio track, even when another shot covers the picture. **Hide track** affects only the picture. **Mute track** affects only the sound.
+
+Select **⋯** on a track to rename, reorder or lock it, shift its clips, close gaps or clear it. Setting a uniform volume replaces individual clip levels. Clearing a track keeps the media in your library. Each action takes one Undo.
+
+Each video track with zoom points has a **Keyframes** lane beneath it. Select a diamond to open the clip’s Motion controls at that point. A number groups nearby points. Keyframes stay attached to their clip when you move or trim it.
+
+Widixo 0.11 opens older projects. Once a project uses track settings or additional tracks, open it with 0.11 or later on every device. This also applies when only a draft, undo history or checkpoint still uses those features.
 
 ![A zoom keyframe selected on the Nightfall clip with Motion controls open in the Inspector](docs/screenshots/zoom-keyframes.png)
 
@@ -296,7 +302,7 @@ Choose **Media → Compose music** on desktop or **Library → Media → Compose
   <img src="docs/screenshots/compose-music.png" width="445" alt="Compose music interprets the prompt as lo-fi in D minor at 84 BPM and matches the length of the cut">
 </p>
 
-The duration starts at the length of the cut if it fits within 2 to 300 seconds. Choose **Generate music**. Open the new source to listen, then use **+** to put it on the audio track. The story notes include the seed and settings for recreating a take. A blank seed gives you a new variation.
+The duration starts at the length of the cut if it fits within 2 to 300 seconds. Choose **Generate music**. Open the new source to listen, choose an existing or new audio track, then select **Add to timeline**. In the beat sync dialog, use **Beat track** to choose which track guides snapping or leave it on **Automatic**. The story notes include the seed and settings for recreating a take. A blank seed gives you a new variation.
 
 The assistant can do this too. Try “Compose an upbeat electronic instrumental at 120 BPM for this cut. Add it under the footage, keep the dialogue clear and check the beat sync.” To audition alternatives, ask for tracks in Media without changing the edit.
 
@@ -322,7 +328,7 @@ The question-mark button opens shortcuts and replays the skippable tour. Space t
 - A normal assistant turn includes editing instructions and tool definitions, your request, recent dialogue and any summary of earlier exchanges that fits the model’s context window, the project name, filenames, source properties and notes, analysis summaries, timeline, selected media, selected clip and playhead. Starting a creative template sends its rules, selected source pool, project background and canvas dimensions. For models with vision, up to five visual sources, prioritizing selections and mentions, each contribute an image or sampled storyboard when available. A full survey can send sampled images from every selected visual source to Codex. Tools can return additional frames, preview sheets, analysis, transcripts, observations, storyboards, this project’s checkpoint names and dates, and creative rules saved across projects. Original files and app source code stay local by default. Account status, model discovery and limit checks use the CLI independently.
 - For Codex CLI, Desktop Settings has separate opt-ins for audio samples and original videos. When you allow audio samples, compatible models can hear selected intervals. When you allow original videos, Codex Video Understanding can receive an entire MP4 or WebM, including its soundtrack, to inspect a requested interval. These choices also apply to paired requests. Only the desktop can change them. If the connector is unavailable, Widixo continues with local analysis and sampled frames where supported.
 - The first playable change opens **Agent** on the timeline. You can switch tabs afterward. The monitor reuses a complete review when available. Otherwise it prepares upcoming footage during playback at a maximum 960-pixel long edge. Slow renders or transfers may still cause buffering. Preview MP4s are cached and trimmed to about 1 GiB at launch. Final renders use temporary space beside the destination, check geometry, frame count and audio duration, then replace the destination. Assistant exports have unique names under `projects/exports`.
-- A video clip can hold separately timed picture, graphic and text layers. The base clip supplies camera audio. Additional visual layers are silent. Use the soundtrack lane for separate sound. Zoom and volume interpolate linearly. Speed ramps use discrete rate changes. Review beat, musical section and tracking estimates against the actual output.
+- A video clip can hold separately timed picture, graphic and text layers. The base clip supplies camera audio. Additional visual layers inside that clip are silent. Use an audio track for separate sound. Zoom and volume interpolate linearly. Speed ramps use discrete rate changes. Review beat, musical section and tracking estimates against the actual output.
 
 ## Develop
 

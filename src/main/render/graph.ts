@@ -1,4 +1,5 @@
 import { resolve } from 'node:path'
+import { audibleTracks, visibleTitles, visualSegments } from '@widixo/core/shared/edit'
 import { epsilon, segments } from '@widixo/core/shared/edit/timing'
 import { durationOf, type Clip, type Project } from '@widixo/core/shared/model'
 import { decimal, tempo, titleFilter, visualFilters, type Canvas } from './filters'
@@ -110,9 +111,11 @@ export function buildGraph(project: Project, range: RenderRange) {
   const { start, end, duration, frame, canvas, frameAt, sampleAt } = bounds(project, range)
   const { width, height, fps } = canvas
   const graph = new Graph()
-  const clips = project.timeline.clips
-    .filter((clip) => clip.start < end && clip.start + clip.duration > start)
-    .sort((a, b) => a.start - b.start)
+  const sources = new Map(project.media.map((media) => [media.id, media]))
+  const windows = visualSegments(project.timeline, start, end)
+  const titles = visibleTitles(project.timeline).filter(
+    (clip) => clip.start < end && clip.start + clip.duration > start,
+  )
   const video: string[] = []
   const mix: string[] = []
   let lastFrame = 0
@@ -124,8 +127,75 @@ export function buildGraph(project: Project, range: RenderRange) {
     }
   }
 
-  for (const track of ['video', 'audio'] as const) {
-    if (frame && track === 'audio') continue
+  // Picture and sound can have different cuts. Share a decoder whenever they
+  // enter a rate segment at the same position, as on a plain continuous shot.
+  const inputs = new Map<string, number>()
+  function* slices(clip: Clip, left: number, right: number, picture: boolean) {
+    const media = sources.get(clip.mediaId!)
+    if (!media) throw new Error('A clip is missing its source media.')
+    if (!picture && (!clip.volume || !media.hasAudio)) return
+    const image = media.kind === 'image'
+    for (const part of segments(clip)) {
+      const partStart = clip.start + part.time
+      const from = Math.max(partStart, left)
+      const to = Math.min(partStart + part.duration, right)
+      if (to <= from) continue
+      const at = picture ? frameAt : sampleAt
+      const count = at(to) - at(from)
+      if (!count) continue
+
+      const source = part.sourceIn + (from - partStart) * part.speed
+      // Include the preceding source frame for non-frame-aligned seeks.
+      const seek = Math.max(0, source - Math.max(0.1, 2 / (media.fps || fps)))
+      const key = clip.id + ':' + from
+      let input = inputs.get(key)
+      if (input === undefined) {
+        input = graph.input(media.path, seek, image, from)
+        inputs.set(key, input)
+      }
+      yield { input, source, image, from, to, count, preRoll: source - seek, speed: part.speed }
+    }
+  }
+
+  for (const window of windows) {
+    const { clip } = window
+    for (const { input, source, image, from, to, count: frames, preRoll, speed } of slices(
+      clip,
+      window.start,
+      window.end,
+      true,
+    )) {
+      blackUntil(frameAt(from))
+      const first = start + frameAt(from) / fps
+      const trim = preRoll + (first - from) * speed
+      const timing = image
+        ? ['trim=end_frame=1']
+        : [
+            `tpad=stop_mode=clone:stop_duration=${decimal(source + 1)}`,
+            'settb=AVTB',
+            // Allow half a millisecond for container timestamp rounding.
+            // Otherwise 0.066667s misses frame 2 on a 30fps clock.
+            `setpts=(PTS-${decimal(trim + 0.0005)}/TB)/${decimal(speed)}`,
+            `fps=${fps}:start_time=0:round=up:eof_action=pass`,
+            `tpad=stop_mode=clone:stop=${frames}`,
+            `trim=end_frame=${frames}`,
+          ]
+      const filters = [
+        ...timing,
+        ...visualFilters(
+          clip,
+          canvas,
+          Math.max(0, first - clip.start),
+          image ? frames : undefined,
+          project.timeline.renderer === 'production',
+        ),
+      ]
+      video.push(graph.filter(`[${input}:V:0]`, filters.join(',')))
+      lastFrame = frameAt(to)
+    }
+  }
+
+  for (const track of frame ? [] : audibleTracks(project.timeline)) {
     const audio: string[] = []
     let lastSample = 0
     function silenceUntil(index: number) {
@@ -138,60 +208,13 @@ export function buildGraph(project: Project, range: RenderRange) {
       }
     }
 
-    for (const clip of clips.filter((clip) => clip.track === track)) {
-      const media = project.media.find((item) => item.id === clip.mediaId)
-      if (!media) throw new Error('A clip is missing its source media.')
-      const image = media.kind === 'image'
-      for (const part of segments(clip)) {
-        const partStart = clip.start + part.time
-        const from = Math.max(partStart, start)
-        const to = Math.min(partStart + part.duration, end)
-        if (to <= from) continue
-        const frames = track === 'video' ? frameAt(to) - frameAt(from) : 0
-        const samples = !frame && clip.volume && media.hasAudio ? sampleAt(to) - sampleAt(from) : 0
-        if (!frames && !samples) continue
-
-        const source = part.sourceIn + (from - partStart) * part.speed
-        const length = (to - from) * part.speed
-        // Include the preceding source frame for non-frame-aligned seeks.
-        const seek = Math.max(0, source - Math.max(0.1, 2 / (media.fps || fps)))
-        const preRoll = source - seek
-        const input = graph.input(media.path, seek, image, from)
-        if (frames) {
-          blackUntil(frameAt(from))
-          const first = start + frameAt(from) / fps
-          const trim = preRoll + (first - from) * part.speed
-          const timing = image
-            ? ['trim=end_frame=1']
-            : [
-                `tpad=stop_mode=clone:stop_duration=${decimal(source + 1)}`,
-                'settb=AVTB',
-                // Allow half a millisecond for container timestamp rounding.
-                // Otherwise 0.066667s misses frame 2 on a 30fps clock.
-                `setpts=(PTS-${decimal(trim + 0.0005)}/TB)/${decimal(part.speed)}`,
-                `fps=${fps}:start_time=0:round=up:eof_action=pass`,
-                `tpad=stop_mode=clone:stop=${frames}`,
-                `trim=end_frame=${frames}`,
-              ]
-          const filters = [
-            ...timing,
-            ...visualFilters(
-              clip,
-              canvas,
-              Math.max(0, first - clip.start),
-              image ? frames : undefined,
-              project.timeline.renderer === 'production',
-            ),
-          ]
-          video.push(graph.filter(`[${input}:V:0]`, filters.join(',')))
-          lastFrame = frameAt(to)
-        }
-        if (samples) {
-          silenceUntil(sampleAt(from))
-          const filters = audioFilters(clip, from - clip.start, preRoll, length, samples, part.speed)
-          audio.push(graph.filter(`[${input}:a:0]`, filters))
-          lastSample = sampleAt(to)
-        }
+    for (const clip of track) {
+      if (clip.start >= end || clip.start + clip.duration <= start) continue
+      for (const { input, from, to, count, preRoll, speed } of slices(clip, start, end, false)) {
+        silenceUntil(sampleAt(from))
+        const filters = audioFilters(clip, from - clip.start, preRoll, (to - from) * speed, count, speed)
+        audio.push(graph.filter(`[${input}:a:0]`, filters))
+        lastSample = sampleAt(to)
       }
     }
     if (audio.length) {
@@ -204,9 +227,7 @@ export function buildGraph(project: Project, range: RenderRange) {
   // Re-index after concat, including one-frame shots with no next timestamp.
   let visual = graph.filter(graph.concatenate(video, true), `settb=1/${fps},setpts=N`)
   // Production titles and transitions are composed over all visual layers.
-  for (const clip of clips.filter(
-    (clip) => clip.track === 'title' && project.timeline.renderer !== 'production',
-  )) {
+  for (const clip of project.timeline.renderer === 'production' ? [] : titles) {
     const file = `title-${graph.titles.size}.txt`
     graph.titles.set(file, clip.text ?? '')
     const first = frameAt(clip.start)
@@ -223,7 +244,17 @@ export function buildGraph(project: Project, range: RenderRange) {
     )
     maps.push('-map', audio)
   }
-  return { graph, maps, start, duration, canvas, frames: frameAt(end), kind: range.kind }
+  return {
+    graph,
+    maps,
+    start,
+    duration,
+    canvas,
+    frames: frameAt(end),
+    kind: range.kind,
+    windows,
+    titles,
+  }
 }
 
 export type Plan = ReturnType<typeof buildGraph>

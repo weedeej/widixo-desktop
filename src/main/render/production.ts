@@ -85,25 +85,37 @@ async function stagePictures(
   const sources = new Map(project.media.map((asset) => [asset.id, asset]))
   const frameAt = (t: number) => Math.ceil((t - plan.start) * plan.canvas.fps - epsilon)
   let index = 0
-  for (const clip of project.timeline.clips) {
+  for (const clip of plan.titles) {
     const from = frameAt(clip.start)
     const end = frameAt(clip.start + clip.duration)
-    if (clip.track === 'audio' || from >= plan.frames || end <= 0) continue
-    const timing = { from, end, elapsed: plan.start - clip.start, transition: clip.transition }
-    if (clip.track === 'title') {
-      const { text, fontSize, color, position } = clip
-      input.titles.push({ ...timing, text, fontSize, color, position })
-      continue
-    }
+    const { id, transition, text, fontSize, color, position } = clip
+    input.titles.push({
+      id,
+      from,
+      end,
+      elapsed: plan.start - clip.start,
+      transition,
+      text,
+      fontSize,
+      color,
+      position,
+    })
+  }
+  for (const window of plan.windows) {
+    const { clip } = window
     if (!clip.scene && !clip.transition) continue
+    const from = frameAt(window.start)
+    const end = frameAt(window.end)
+    if (from >= end) continue
+    const timing = { from, end, elapsed: plan.start - clip.start, transition: clip.transition }
     const layers: Layer[] = []
     const primary = sources.get(clip.mediaId!)!
     let panels = 1
     for (const layer of clip.scene?.layers ?? []) {
       const panel = layer.kind === 'media' ? panels++ : 0
       const start = clip.start + layer.start
-      const first = Math.max(0, frameAt(start))
-      const last = Math.min(plan.frames, frameAt(start + layer.duration))
+      const first = Math.max(from, frameAt(start))
+      const last = Math.min(end, frameAt(start + layer.duration))
       if (first >= last) continue
       const elapsed = Math.max(0, plan.start + first / plan.canvas.fps - start)
       const item: Layer = {

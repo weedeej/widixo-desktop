@@ -5,6 +5,7 @@ import { CodexClient } from './client'
 import { CodexMedia } from './media'
 import type { CodexCatalog } from './options'
 import { analysisLabel, mediaAction } from '@widixo/core/shared/capabilities'
+import { timelineForAssistant } from '@widixo/core/shared/editor-tools'
 import {
   HttpRequestGuard,
   RepeatedHttpRequest,
@@ -191,7 +192,7 @@ export async function assist(
         creativeTemplate: selection
           ? store.directions.find((t) => t.id === selection.templateId)
           : undefined,
-        timeline: project.timeline,
+        timeline: timelineForAssistant(project.timeline),
         focus,
         enabledLibraries: tools.libraries.length ? tools.libraries : undefined,
         mentions: extensions?.references,

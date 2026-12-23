@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { candid } from '@widixo/core/shared/direction'
+import { edit } from '@widixo/core/shared/edit'
 import { timelineSchema } from '@widixo/core/shared/edit/validation'
 import { selectionSchema, storyboard } from '@widixo/core/shared/production'
 import { Store } from '../store'
@@ -54,6 +55,39 @@ test('API limits survive project sync and stay on the desktop profile that set t
   const reopened = open()
   assert.equal(reopened.store.project.name, 'Remote changes')
   assert.deepEqual(reopened.store.settings.apiEditLimits, limits)
+})
+
+test('sync guards multitrack history and checkpoints while keeping single-track sessions compatible', async (t) => {
+  const { open, service } = projects(t)
+  const { store, docs } = open()
+  const remote = () => JSON.parse(service.state.files[store.project.id + '.json'])
+  store.commit(edit(store.project, { tool: 'add_title', args: { text: 'Base' } }))
+  await docs.flush()
+  assert.equal(remote().version, 1)
+  const layered = edit(store.project, {
+    tool: 'add_title',
+    args: { text: 'Overlay', newTrack: true, start: 0 },
+  })
+  store.commit(layered)
+  const checkpoint = store.checkpoint('Layered')
+  store.history('undo')
+  await docs.flush()
+  assert.equal(remote().version, 2)
+  const other = open('other')
+  other.store.history('redo')
+  assert.deepEqual(other.store.project.timeline, layered)
+  other.store.history('undo')
+  other.store.commit(edit(other.store.project, { tool: 'add_title', args: { text: 'End' } }))
+  await other.docs.flush()
+  assert.equal(remote().version, 2)
+  const review = open('review')
+  review.store.restore(checkpoint)
+  assert.deepEqual(review.store.project.timeline, layered)
+  review.store.history('undo')
+  review.store.commit(edit(review.store.project, { tool: 'add_title', args: { text: 'Credits' } }))
+  review.store.removeCheckpoint(checkpoint)
+  await review.docs.flush()
+  assert.equal(remote().version, 1)
 })
 
 test('sync preserves exact UI library pins and media-free draft selections across Desktop profiles', async (t) => {
