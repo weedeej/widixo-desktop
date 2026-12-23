@@ -16,6 +16,8 @@ Always follow the current design scheme for UI primitives and components. Reuse 
 
 For a completed product change, deliver a verified build unless the user narrows the scope. Skip version bumps, builds and restarts for documentation, instructions or tests alone unless requested.
 
+After every build, keep only the latest verified local artifacts for each target, edition and format. Remove older downloads, `release/Widixo-Host-<version>/` folders, kits and update notes only after verifying their replacements. Preserve the stable installation in `release/Widixo-Desktop/` and all its rollback versions. Keep current aliases and update feeds, files in use, user data, signing keys and published releases intact.
+
 1. Coordinate with ../widixo-companion. Choose the next unused patch version by default, matching both package versions and lockfiles. Keep `cutline.androidVersionCode` and `cutline.bridge` aligned in both manifests. Increment the Android code for native shell or bridge changes. Increment the bridge for incompatible native API changes and ship a new native build with it.
 2. Refresh changed sibling packages with `npm ci` in their consumers, companion before desktop. For releases, check the existing update signing key before packaging and the Android keystore before building the Companion kit. Preserve both identities across upgrades.
 3. For every approved Desktop release, run `npm run downloads` from this repository to build all four files in `release/`. Keep this command usable with just the Desktop and Core checkouts. See [Develop](README.md#develop) for prerequisites.
