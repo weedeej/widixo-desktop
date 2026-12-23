@@ -13,7 +13,7 @@ Changing an installed version affects future renders across projects in that pro
 
 ## Recommended libraries
 
-The shared [Libraries panel](https://github.com/weedeej/widixo-core/blob/main/src/ui/Extensions.tsx) lists Sculta WASM (`sculta-3d`) under **Recommended**. This entry is metadata only. Choosing **Install** uses the same version picker, npm registry and approval rules as a search result. npm downloads the complete package to Desktop. Widixo ships no modeling engine and adds no package-specific loader. The [3D skill](../assets/reference/3d.md) keeps its `remotion-3d` name and describes how to model, animate and review a shot with available libraries.
+The shared [Libraries panel](https://github.com/weedeej/widixo-core/blob/main/src/ui/Extensions.tsx) lists `sculta-3d` under **Recommended**. This entry is metadata only. Choosing **Install** uses the same version picker, npm registry and approval rules as a search result. npm downloads the complete package to Desktop. Widixo ships no modeling engine and adds no package-specific loader. The [3D skill](../assets/reference/3d.md) keeps its `remotion-3d` name and describes how to model, animate and review a shot with available libraries.
 
 To verify, open **Libraries** on Desktop and a paired client. Check that the recommendation alone leaves the installed catalog and assistant mentions unchanged. Decline a paired install and confirm the same result. Approve an install on Desktop, check the selected version appears once, then disable the library and check that it disappears from mentions. After uninstalling, check that the recommendation returns. Confirm the 3D skill remains available throughout.
 

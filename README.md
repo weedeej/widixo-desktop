@@ -108,7 +108,7 @@ The assistant receives text responses. Use HTTPS for sensitive data and keep cre
 
 Click the puzzle piece beside the theme and settings controls, or open **Settings → Libraries**. Browse **Recommended** or search the public npm registry. Click a package name to inspect it on npm and review its exact version before choosing **Install**. The desktop needs Node.js and npm for installation and custom rendering. Use packages you trust. An installed package can execute code when a composition imports it. Libraries that require their own build pipeline or interactive browser input may need adaptation.
 
-**Recommended** lists Sculta WASM (`sculta-3d`) as an optional modeling library. Widixo ships the recommendation only. The [3D guide](assets/reference/3d.md) works with the available libraries and the user's selection.
+**Recommended** lists `sculta-3d` as an optional modeling library. Widixo ships the recommendation only. The [3D guide](assets/reference/3d.md) works with the available libraries and the user's selection.
 
 Install once for all projects in the current Desktop profile. Android and the paired web app use that same catalog. Approve changes requested by a paired device on Desktop. Switch a library off to keep its files and hide it from new compositions. To change its version, select a published version from the dropdown and choose **Update**. Use the trash icon and confirm **Uninstall** to remove the library from the profile. Previously rendered videos remain in their projects.
 
