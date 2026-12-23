@@ -187,6 +187,7 @@ test('OAuth discovery, loopback PKCE, encrypted custom headers, silent refresh a
     audit.access = 'test-different-access'
     await turn.call(turn.definitions[0].name, {}, signal)
     assert.deepEqual(audit.renewals, ['test-refresh-0', 'test-refresh-1'])
+    assert.deepEqual((await library.refresh(details.id, signal)).allowed, ['browse'])
     assert.equal(audit.opened.length, 1)
     assert.deepEqual(audit.leaks, [])
     for (const value of [
@@ -238,6 +239,7 @@ test('custom headers can be replaced and removed, with no browser for public ser
     { name: 'X-Library-Key', value: 'fresh-secret' },
   ])
   assert.equal(replacement.enabled, false)
+  assert.deepEqual(replacement.allowed, [])
   assert.equal(audit.headers.at(-1), 'fresh-secret')
   assert.equal((await library.refresh(server.id, signal, [])).headerCount, 0)
   assert.equal(audit.headers.at(-1), undefined)

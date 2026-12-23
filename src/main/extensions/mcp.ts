@@ -19,18 +19,52 @@ export interface Connection extends ServerConfig {
   oauth?: OAuthSession
 }
 export type Permission = { name: string; description: string; fingerprint: string }
+export type CatalogTool = Permission & { previous?: Permission; unavailable?: boolean }
+export type AttachMode = 'single' | 'multiple' | 'onDemand'
+type ToolUpdates = {
+  mode: AttachMode
+  discovered: (tools: CatalogTool[]) => Promise<void>
+  approve: (tool: Permission, detail: string) => Promise<boolean>
+}
 function redact(text: string, privateValues: string[]) {
   for (const secret of privateValues) if (secret) text = text.replaceAll(secret, '[private]')
   return text
 }
+// JSON object keys can arrive in any order. Array positions, including tuple
+// positions in a schema, are significant.
+function digest(value: unknown) {
+  const canonical = JSON.stringify(value ?? null, (_, item) =>
+    item && typeof item === 'object' && !Array.isArray(item)
+      ? Object.fromEntries(
+          Object.keys(item)
+            .sort()
+            .map((key) => [key, item[key]]),
+        )
+      : item,
+  )
+  return createHash('sha256').update(canonical).digest('hex')
+}
+
 function permission(tool: Tool, secrets: string[]): Permission {
+  const description = redact(tool.description || tool.title || '', secrets)
   return {
     name: tool.name,
-    description: redact(tool.description || tool.title || '', secrets).slice(0, 480),
-    fingerprint: createHash('sha256')
-      .update(JSON.stringify([tool.inputSchema, tool.description, tool.annotations]))
-      .digest('hex'),
+    description: description.slice(0, 480),
+    fingerprint: [tool.inputSchema, description, tool.annotations].map(digest).join('.'),
   }
+}
+
+function matches(previous: Permission, current: Permission, tool: Tool) {
+  if (previous.fingerprint === current.fingerprint) return true
+  // Older profiles only have the digest of the original, unsorted JSON.
+  // Upgrade on an exact match instead of asking everyone for a new review.
+  if (previous.fingerprint.includes('.') || previous.description !== current.description) return false
+  return (
+    previous.fingerprint ===
+    createHash('sha256')
+      .update(JSON.stringify([tool.inputSchema, tool.description, tool.annotations]))
+      .digest('hex')
+  )
 }
 
 async function open(config: Connection, folder: string, signal: AbortSignal) {
@@ -128,7 +162,7 @@ async function open(config: Connection, folder: string, signal: AbortSignal) {
       cursor = result.nextCursor
       if (!cursor) break
     }
-    if (cursor || !tools.size) throw new Error('No usable tools')
+    if (cursor) throw new Error('Too many tool pages')
     return { client, tools, close, secrets, oauth: config.oauth }
   } catch {
     await close()
@@ -144,10 +178,33 @@ async function open(config: Connection, folder: string, signal: AbortSignal) {
   }
 }
 
-export async function discover(config: Connection, folder: string, signal: AbortSignal) {
+// Keep the reviewed version separate from the current listing. A refresh,
+// a temporary disappearance or a second change cannot approve a new definition.
+function catalog(session: Session, grants: CatalogTool[]): CatalogTool[] {
+  const reviewed = new Map(
+    grants.map(({ previous, unavailable, ...tool }) => [tool.name, previous ?? tool]),
+  )
+  const tools: CatalogTool[] = []
+  for (const { tool, permission } of session.tools.values()) {
+    const previous = reviewed.get(tool.name)
+    reviewed.delete(tool.name)
+    tools.push(
+      previous && !matches(previous, permission, tool) ? { ...permission, previous } : permission,
+    )
+  }
+  for (const missing of reviewed.values()) tools.push({ ...missing, unavailable: true })
+  return tools
+}
+
+export async function discover(
+  config: Connection,
+  folder: string,
+  signal: AbortSignal,
+  grants: CatalogTool[] = [],
+) {
   const connection = await open(config, folder, signal)
   try {
-    return [...connection.tools.values()].map((item) => item.permission)
+    return catalog(connection, grants)
   } finally {
     await connection.close()
   }
@@ -161,42 +218,105 @@ type Definition = {
   inputSchema: Tool['inputSchema']
 }
 
+function safeJson(value: unknown, secrets: string[]) {
+  return JSON.stringify(value, (key, item) => {
+    if (redact(key, secrets) !== key)
+      throw new Error('The server returned a credential in a tool definition.')
+    return typeof item === 'string' ? redact(item, secrets) : item
+  })
+}
+
+function changeDetail(previous: Permission, current: Permission, tool: Tool, secrets: string[]) {
+  const [input, description, annotations] = current.fingerprint.split('.')
+  const [oldInput, oldDescription, oldAnnotations] = previous.fingerprint.split('.')
+  const changes: string[] = []
+  if (description !== oldDescription)
+    changes.push(
+      'Previous description\n' + safeJson(previous.description, secrets),
+      'New description\n' + safeJson(tool.description || tool.title || '', secrets),
+    )
+  if (input !== oldInput) changes.push('New input schema\n' + safeJson(tool.inputSchema, secrets))
+  if (annotations !== oldAnnotations)
+    changes.push('New annotations\n' + safeJson(tool.annotations ?? null, secrets))
+  return changes.join('\n\n')
+}
+
 // No client is created until its server is selected for the current edit.
 // A turn can never acquire a tool added after the user's last review.
 export class McpTurn {
   readonly definitions: Definition[] = []
   private sessions: Session[] = []
   private bound = new Map<string, Bound>()
-  async attach(server: Connection, folder: string, grants: Permission[], signal: AbortSignal) {
+  private pending = new Map<string, Map<string, () => Promise<Definition>>>()
+  async attach(
+    server: Connection,
+    folder: string,
+    grants: CatalogTool[],
+    signal: AbortSignal,
+    updates?: ToolUpdates,
+  ) {
     const session = await open(server, folder, signal)
     this.sessions.push(session)
-    for (const grant of grants) {
-      const fresh = session.tools.get(grant.name)
-      if (!fresh || fresh.permission.fingerprint !== grant.fingerprint)
-        throw new Error(
-          'Tools changed on ' + server.name + '. Reconnect in Settings and review the tool choices.',
-        )
-      const { tool } = fresh
-      const name =
-        'ext_' + this.definitions.length + '_' + tool.name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)
-      const inputSchema = JSON.parse(
-        JSON.stringify(tool.inputSchema, (key, value) => {
-          if (redact(key, session.secrets) !== key)
-            throw new Error('The server returned a credential in a tool definition.')
-          return typeof value === 'string' ? redact(value, session.secrets) : value
-        }),
-      )
-      this.definitions.push({
-        type: 'function',
-        name,
-        inputSchema,
-        description:
-          'External tool from @' + server.name + ' • ' + grant.name + '. ' + grant.description,
-      })
-      this.bound.set(name, { session, server: server.name, name: tool.name })
+    const listed = catalog(session, grants)
+    await updates?.discovered(listed)
+    signal.throwIfAborted()
+    const chosen = new Set(grants.map((grant) => grant.name))
+    const available = listed.filter((item) => chosen.has(item.name) && !item.unavailable)
+    if (!available.length) {
+      if (updates?.mode === 'multiple') return session.close()
+      throw new Error('The selected tools on @' + server.name + ' are currently unavailable.')
     }
-    if (this.definitions.length > 48 || JSON.stringify(this.definitions).length > 150000)
+    const pending = new Map<string, () => Promise<Definition>>()
+    this.pending.set(server.name, pending)
+    for (const { name, previous } of available) {
+      const { tool, permission } = session.tools.get(name)!
+      if (!previous) {
+        this.bind(server.name, session, tool, permission)
+        continue
+      }
+      // Multi-tool servers initially expose names only. Do not interrupt an
+      // unrelated request or issue a handle until this tool has been reviewed.
+      const review = async () => {
+        signal.throwIfAborted()
+        const detail = changeDetail(previous, permission, tool, session.secrets)
+        const approved = await updates?.approve(permission, detail)
+        signal.throwIfAborted()
+        if (!approved)
+          throw new Error('The changed tool ' + name + ' on @' + server.name + ' was not approved.')
+        const definition = this.bind(server.name, session, tool, permission)
+        pending.delete(name)
+        return definition
+      }
+      if (grants.length === 1 && (!updates || updates.mode === 'single')) await review()
+      else {
+        let decision: Promise<Definition> | undefined
+        pending.set(name, () => (decision ??= review()))
+      }
+    }
+  }
+  private bind(server: string, session: Session, tool: Tool, grant: Permission) {
+    const name =
+      'ext_' + this.definitions.length + '_' + tool.name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)
+    const definition: Definition = {
+      type: 'function',
+      name,
+      inputSchema: JSON.parse(safeJson(tool.inputSchema, session.secrets)),
+      description: 'External tool from @' + server + ' • ' + grant.name + '. ' + grant.description,
+    }
+    if (
+      this.definitions.length >= 48 ||
+      JSON.stringify([...this.definitions, definition]).length > 150000
+    )
       throw new Error('Too many external tools for one request. Select fewer in MCP settings.')
+    this.definitions.push(definition)
+    this.bound.set(name, { session, server, name: tool.name })
+    return definition
+  }
+  pendingNames(server: string) {
+    return [...(this.pending.get(server)?.keys() ?? [])]
+  }
+  review(server: string, name: string) {
+    return this.pending.get(server)?.get(name)?.()
   }
   lookup(name: string) {
     return this.bound.get(name)
@@ -248,6 +368,7 @@ export class McpTurn {
     await Promise.all(this.sessions.map((item) => item.close()))
     this.sessions = []
     this.bound.clear()
+    this.pending.clear()
     this.definitions.length = 0
   }
 }

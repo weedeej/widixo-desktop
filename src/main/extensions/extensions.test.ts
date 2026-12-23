@@ -177,16 +177,17 @@ test('HTTP sessions keep credentials on the host, require review after changes a
   })
   const address = api.address()
   assert.ok(address && typeof address !== 'string')
-  const library = new ServerLibrary(root, {
-    async seal(token) {
+  const vault = {
+    async seal(token: string) {
       assert.equal(token, 'test-only-token')
       return 'sealed'
     },
-    async open(secret) {
+    async open(secret: string) {
       assert.equal(secret, 'sealed')
       return 'test-only-token'
     },
-  })
+  }
+  const library = new ServerLibrary(root, vault)
   const config = {
     ...base,
     transport: 'http',
@@ -209,23 +210,49 @@ test('HTTP sessions keep credentials on the host, require review after changes a
   )
   assert.doesNotMatch(JSON.stringify(await library.details()), /sealed|test-only-token/)
   await library.allow(id, ['find_sound'])
-  description = 'Changed behavior'
+  description = 'Changed behavior test-only-token'
   const turn = new McpTurn()
   try {
     await assert.rejects(library.attach(turn, id, signal), /changed/)
   } finally {
     await turn.close()
   }
-  assert.equal((await library.refresh(id, signal)).enabled, false)
-  await assert.rejects(library.attach(turn, id, signal), /enable/)
-  await library.allow(id, ['find_sound'])
+  const refreshed = await library.refresh(id, signal)
+  assert.equal(refreshed.enabled, true)
+  assert.deepEqual(refreshed.allowed, ['find_sound'])
+  assert.equal(refreshed.tools[0].changed, true)
+  assert.doesNotMatch(JSON.stringify(refreshed), /sealed|test-only-token/)
+  await library.allow(id, refreshed.allowed, refreshed.reviewId)
+  await assert.rejects(library.attach(turn, id, signal), /changed/)
+  await turn.close()
+  let reviewed = false
+  const interactive = new ServerLibrary(root, vault, undefined, async (request) => {
+    assert.match(request.title + request.detail, /find_sound/)
+    assert.match(request.detail, /Changed behavior/)
+    assert.doesNotMatch(JSON.stringify(request), /sealed|test-only-token/)
+    reviewed = true
+    return true
+  })
   const stop = new AbortController()
   try {
-    await library.attach(turn, id, stop.signal)
+    await interactive.attach(turn, id, stop.signal)
+    assert.equal(reviewed, true)
+    assert.match(turn.definitions[0].description, /Changed behavior/)
+    assert.doesNotMatch(JSON.stringify(turn.definitions), /sealed|test-only-token/)
     const result = await turn.call(turn.definitions[0].name, {}, stop.signal)
     assert.deepEqual(result.data.untrustedResult, ['[private]'])
     stop.abort()
     await assert.rejects(turn.call(turn.definitions[0].name, {}, stop.signal), /abort/i)
+  } finally {
+    await turn.close()
+  }
+  assert.doesNotMatch(
+    await readFile(join(root, 'extensions', 'servers.json'), 'utf8'),
+    /test-only-token/,
+  )
+  try {
+    await new ServerLibrary(root, vault).attach(turn, id, signal)
+    assert.match(turn.definitions[0].description, /Changed behavior/)
   } finally {
     await turn.close()
   }

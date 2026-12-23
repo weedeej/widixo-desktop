@@ -6,6 +6,7 @@ import { SkillLibrary } from './skills'
 import { ServerLibrary } from './servers'
 import { McpTurn } from './mcp'
 import { LibraryRegistry } from './libraries'
+import type { ConfirmHost } from '../workshop/approvals'
 
 const selection = z
   .array(
@@ -34,9 +35,9 @@ export class Extensions {
   readonly skills: SkillLibrary
   readonly servers: ServerLibrary
   readonly libraries: LibraryRegistry
-  constructor(root: string) {
+  constructor(root: string, confirm?: ConfirmHost, onChanged?: () => void) {
     this.skills = new SkillLibrary(root)
-    this.servers = new ServerLibrary(root)
+    this.servers = new ServerLibrary(root, undefined, undefined, confirm, onChanged)
     this.libraries = new LibraryRegistry(root)
   }
   async enabledLibraries() {
@@ -78,24 +79,25 @@ export class Extensions {
       youtube &&
       !references.some((r) => r.kind === 'skill' && r.id === 'builtin:youtube') &&
       catalog.skills.some((s) => s.id === 'builtin:youtube' && s.enabled)
-    return this.load(references, signal, attached, autoYoutube)
+    return this.load(references, signal, { attached, autoYoutube })
   }
 
   async load(
     references: Reference[],
     signal: AbortSignal,
-    attached?: ReadonlySet<string>,
-    autoYoutube = false,
+    options: { attached?: ReadonlySet<string>; autoYoutube?: boolean; onDemand?: boolean } = {},
   ): Promise<TurnExtensions> {
     const mcp = new McpTurn()
     const guides = []
     try {
-      if (autoYoutube) guides.push(await this.skills.read('builtin:youtube'))
+      if (options.autoYoutube) guides.push(await this.skills.read('builtin:youtube'))
+      const multipleServers = references.filter((ref) => ref.kind === 'server').length > 1
+      const mode = options.onDemand ? 'onDemand' : multipleServers ? 'multiple' : 'single'
       for (const ref of references) {
         signal.throwIfAborted()
         if (ref.kind === 'skill') guides.push(await this.skills.read(ref.id))
-        if (ref.kind === 'server' && !attached?.has(ref.id))
-          await this.servers.attach(mcp, ref.id, signal)
+        if (ref.kind === 'server' && !options.attached?.has(ref.id))
+          await this.servers.attach(mcp, ref.id, signal, mode)
       }
       return { references, guides, mcp }
     } catch (error) {

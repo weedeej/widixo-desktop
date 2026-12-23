@@ -121,7 +121,9 @@ export class Controller {
       if (!this.window.isDestroyed())
         this.window.webContents.send('change', { type: 'host_approval', value } satisfies Event)
     }, dirname(store.root))
-    this.extensions = new Extensions(dirname(store.root))
+    this.extensions = new Extensions(dirname(store.root), this.approvals.request, () =>
+      this.emit({ type: 'extensions_changed', value: null }),
+    )
     this.companion = new CompanionHost(
       this,
       store.documents ? new Trust(join(dirname(store.root), 'companion.dat')) : undefined,

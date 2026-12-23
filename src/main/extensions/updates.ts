@@ -37,10 +37,15 @@ export const mentionedTool = {
 // Only expose the reviewed public tool name. The local binding can be
 // shortened or renamed and is meaningful only inside its own MCP session.
 function serverTools(mcp: McpTurn, label: string) {
-  return mcp.definitions.flatMap((definition) => {
+  const ready = mcp.definitions.flatMap((definition) => {
     const bound = mcp.lookup(definition.name)
     return bound?.server === label ? [{ tool: bound.name, definition }] : []
   })
+  return [...ready, ...mcp.pendingNames(label).map((tool) => ({ tool, definition: undefined }))]
+}
+
+function needsOpen(tools: ReturnType<typeof serverTools>) {
+  return tools.length > 1 || !tools[0].definition
 }
 
 function mentionedServers({ mcp, references }: TurnExtensions) {
@@ -87,7 +92,7 @@ export class LiveExtensions {
     const servers = mentionedServers(initial)
     this.register(initial, servers)
     return servers
-      .filter(({ tools }) => tools.length > 1)
+      .filter(({ tools }) => needsOpen(tools))
       .map(({ ref, tools }) => ({ name: '@' + ref.label, tools: tools.map((item) => item.tool) }))
   }
 
@@ -175,7 +180,9 @@ export class LiveExtensions {
     // A steer can race discovery. Both connections are scoped to this edit
     // and only accepted handles are visible.
     if (!this.attached.has(id)) {
-      const extra = await this.library.load([ref], this.signal)
+      // Register the session before requesting even a single tool's review.
+      // A declined update then stays declined on retries in this edit.
+      const extra = await this.library.load([ref], this.signal, { onDemand: true })
       try {
         this.signal.throwIfAborted()
         this.clients.add(extra.mcp)
@@ -186,9 +193,13 @@ export class LiveExtensions {
       }
     }
     const mcp = this.attached.get(id)
+    const requested = tool ?? entry.tools?.[0]
+    if (!mcp || !requested) throw new Error('Choose an approved tool on this server.')
     const definition =
-      mcp && serverTools(mcp, label).find((item) => item.tool === (tool ?? entry.tools?.[0]))?.definition
-    if (!mcp || !definition) throw new Error('Choose an approved tool on this server.')
+      serverTools(mcp, label).find((item) => item.tool === requested)?.definition ??
+      (await mcp.review(label, requested))
+    this.signal.throwIfAborted()
+    if (!definition) throw new Error('Choose an available tool on this server.')
     const handle = randomUUID()
     this.handles.set(handle, { mcp, name: definition.name })
     return {
@@ -221,12 +232,11 @@ export class LiveExtensions {
   private stage(extra: TurnExtensions) {
     const { mcp, guides, references } = extra
     const servers = mentionedServers(extra)
-    const definitions = servers
-      .filter(({ tools }) => tools.length === 1)
-      .map(({ tools }) => ({
-        handle: randomUUID(),
-        ...tools[0].definition,
-      }))
+    const definitions = servers.flatMap(({ tools }) =>
+      tools.length === 1 && tools[0].definition
+        ? [{ handle: randomUUID(), ...tools[0].definition }]
+        : [],
+    )
     const input = [
       {
         type: 'text',
@@ -238,7 +248,7 @@ export class LiveExtensions {
       })),
     ]
     for (const { ref, tools } of servers) {
-      if (tools.length > 1)
+      if (needsOpen(tools))
         input.push({
           type: 'text',
           text:

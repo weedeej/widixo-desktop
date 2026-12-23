@@ -735,7 +735,9 @@ test('paired MCP requests respect desktop approvals, redact host configuration, 
   const refreshed = await review.review(command('server_refresh', { id }), () => true)
   assert.equal(refreshed.status, 200)
   assert.doesNotMatch(refreshed.bytes.toString(), privateFields)
-  assert.deepEqual(refreshed.value().allowed, [])
+  assert.deepEqual(refreshed.value().allowed, ['list_assets'])
+  assert.equal(refreshed.value().enabled, false)
+  assert.deepEqual((await desktopServers())[0].allowed, ['list_assets'])
   const revoked = await review.review(command('server_refresh', { id }), async (action) => {
     const pending = await send('/events?since=0')
     assert.doesNotMatch(pending.bytes.toString(), privateFields)
@@ -746,6 +748,47 @@ test('paired MCP requests respect desktop approvals, redact host configuration, 
   assert.equal(revoked.status, 400)
   assert.equal(await controller.command('pending_host_approval', {}), null)
   assert.equal((await command('server_list')).status, 401)
+})
+
+test('only the desktop can approve an updated MCP tool, even in Full access', async (t) => {
+  const { store, controller, pair, command, send } = await desktop(t)
+  await pair()
+  const review = approvals(controller)
+  await controller.command('host_access', { mode: 'full' })
+  const path = join(store.root, 'listed-tools.json')
+  const tool = { name: 'list_assets', description: 'List assets', inputSchema: { type: 'object' } }
+  await writeFile(path, JSON.stringify([tool]))
+  const server = (await controller.command('server_connect', {
+    ...testServer,
+    args: [testServer.args[0], '--tools', path],
+  })) as ServerDetails
+  const { id, name: label } = server
+  await controller.command('server_allow', { id, allowed: [tool.name], reviewId: server.reviewId })
+  await writeFile(path, JSON.stringify([{ ...tool, annotations: { destructiveHint: true } }]))
+  const refreshed = await review.review(command('server_refresh', { id }), () => true)
+  assert.equal(refreshed.value().tools[0].changed, true)
+  assert.deepEqual(refreshed.value().allowed, [tool.name])
+  assert.doesNotMatch(refreshed.bytes.toString(), privateFields)
+  const references = [{ kind: 'server' as const, id, label }]
+  const signal = AbortSignal.timeout(20000)
+  const edit = await review.review(controller.extensions.load(references, signal), async (action) => {
+    assert.match(action.title + action.detail, /list_assets/)
+    assert.match(action.detail, /destructiveHint/)
+    const events = await send('/events?since=0')
+    assert.doesNotMatch(events.bytes.toString(), /destructiveHint|listed-tools\.json/)
+    assert.ok(!events.bytes.toString().includes(action.id))
+    const answer = { id: action.id, accept: true }
+    assert.equal((await command('answer_host_approval', answer)).status, 403)
+    await controller.command('answer_host_approval', answer)
+  })
+  try {
+    assert.equal(edit.mcp.definitions.length, 1)
+    const current = (await command('server_list')).value()[0]
+    assert.ok(!current.tools[0].changed)
+    assert.deepEqual(current.allowed, [tool.name])
+  } finally {
+    await edit.mcp.close()
+  }
 })
 
 test('a companion can search libraries but cannot change them without desktop approval', async (t) => {

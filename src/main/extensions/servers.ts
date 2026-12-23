@@ -4,7 +4,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { isAbsolute, join } from 'node:path'
 import { z } from 'zod'
 import type { ServerDetails, ServerItem } from '@widixo/core/shared/extensions'
-import { discover, type McpTurn } from './mcp'
+import type { ConfirmHost } from '../workshop/approvals'
+import { discover, type AttachMode, type McpTurn } from './mcp'
 import { OAuthSession, SignInError, type OAuthGrant, type OpenBrowser } from './oauth'
 
 function safeUrl(value: string) {
@@ -96,6 +97,7 @@ export const serverInput = config.extend({
     .regex(/^[!-~]*$/)
     .optional(),
 })
+const permission = z.strictObject({ name: z.string(), description: z.string(), fingerprint: z.string() })
 const saved = config.extend({
   id: z.uuid(),
   enabled: z.boolean(),
@@ -103,7 +105,10 @@ const saved = config.extend({
   oauth: z.string().optional(),
   headers: z.string().optional(),
   headerCount: z.number().int().min(0).max(24).optional(),
-  tools: z.array(z.strictObject({ name: z.string(), description: z.string(), fingerprint: z.string() })),
+  signedOut: z.boolean().optional(),
+  tools: z.array(
+    permission.extend({ previous: permission.optional(), unavailable: z.boolean().optional() }),
+  ),
   allowed: z.array(z.string()).max(48),
 })
 type Entry = z.infer<typeof saved>
@@ -111,9 +116,13 @@ function summary({ id, name, description, enabled }: Entry): ServerItem {
   return { id, name, description, enabled }
 }
 function reviewId({ id, tools, allowed }: Entry) {
+  const ordered = tools.toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
   return createHash('sha256')
-    .update(JSON.stringify([id, tools, allowed]))
+    .update(JSON.stringify([id, ordered, allowed]))
     .digest('hex')
+}
+function selected(entry: Entry) {
+  return entry.tools.filter((tool) => entry.allowed.includes(tool.name))
 }
 function details({ secret, oauth, headers, tools, ...entry }: Entry): ServerDetails {
   return {
@@ -121,8 +130,14 @@ function details({ secret, oauth, headers, tools, ...entry }: Entry): ServerDeta
     reviewId: reviewId({ ...entry, tools }),
     hasToken: !!secret,
     hasOAuth: !!oauth,
+    signedOut: entry.signedOut ?? !tools.length,
     headerCount: entry.headerCount ?? 0,
-    tools: tools.map(({ name, description }) => ({ name, description })),
+    tools: tools.map(({ name, description, previous, unavailable }) => ({
+      name,
+      description,
+      ...(previous && { changed: true }),
+      ...(unavailable && { unavailable: true }),
+    })),
   }
 }
 function find(entries: Entry[], id: string) {
@@ -157,6 +172,8 @@ export class ServerLibrary {
     root: string,
     private vault = encryption,
     private openBrowser: OpenBrowser = (url) => shell.openExternal(url),
+    private confirm?: ConfirmHost,
+    private onChanged?: () => void,
   ) {
     this.directory = join(root, 'extensions')
     this.file = join(this.directory, 'servers.json')
@@ -179,6 +196,24 @@ export class ServerLibrary {
       await unlink(tmp).catch(() => {})
     }
   }
+  // Tool discovery can overlap a live steer or OAuth rotation in the same
+  // edit. Merge each host-side change into the latest record, never a copy
+  // captured before discovery or while waiting on a person.
+  private writing = Promise.resolve()
+  private update(id: string, edit: (entry: Entry) => void) {
+    const pending = this.writing.then(async () => {
+      const entries = await this.load()
+      const entry = find(entries, id)
+      const before = reviewId(entry)
+      const oauth = entry.oauth
+      edit(entry)
+      const changed = before !== reviewId(entry)
+      if (changed || oauth !== entry.oauth) await this.save(entries)
+      if (changed) this.onChanged?.()
+    })
+    this.writing = pending.catch(() => {})
+    return pending
+  }
   async list() {
     return (await this.load()).map(summary)
   }
@@ -187,9 +222,10 @@ export class ServerLibrary {
   async approved() {
     return (await this.load()).flatMap((entry) => {
       if (!entry.enabled) return []
-      const tools = entry.tools
-        .filter((tool) => entry.allowed.includes(tool.name))
-        .map(({ name, description }) => ({ name, description }))
+      const tools = selected(entry).map(({ name, description, previous }) => ({
+        name,
+        description: previous?.description ?? description,
+      }))
       return tools.length ? [{ ...summary(entry), tools }] : []
     })
   }
@@ -197,7 +233,18 @@ export class ServerLibrary {
     return (await this.load()).map(details)
   }
   private async connection(entry: Entry, interactive: boolean) {
-    const { secret, oauth, headers, headerCount, tools, allowed, enabled, id, ...connection } = entry
+    const {
+      secret,
+      oauth,
+      headers,
+      headerCount,
+      tools,
+      allowed,
+      enabled,
+      id,
+      signedOut,
+      ...connection
+    } = entry
     const token = secret ? await this.vault.open(secret) : undefined
     const values = headers ? customHeaders(JSON.parse(await this.vault.open(headers))) : []
     if (token || entry.transport !== 'http') return { ...connection, token, headers: values }
@@ -210,11 +257,10 @@ export class ServerLibrary {
           const encrypted = await this.vault.seal(JSON.stringify(next))
           if (!interactive) {
             // Agents can renew a grant, never create or restore a removed one.
-            const entries = await this.load()
-            const current = find(entries, id)
-            if (!entry.oauth || current.oauth !== entry.oauth) throw new Error('Grant changed')
-            current.oauth = encrypted
-            await this.save(entries)
+            await this.update(id, (current) => {
+              if (!entry.oauth || current.oauth !== entry.oauth) throw new Error('Grant changed')
+              current.oauth = encrypted
+            })
           }
           entry.oauth = encrypted
         } catch {
@@ -223,7 +269,15 @@ export class ServerLibrary {
           )
         }
       },
-      interactive ? this.openBrowser : undefined,
+      interactive
+        ? (url) => {
+            // A new interactive sign-in can switch accounts. Silent token
+            // renewals above preserve the existing account's tool approvals.
+            entry.allowed = []
+            entry.enabled = false
+            return this.openBrowser(url)
+          }
+        : undefined,
     )
     return { ...connection, headers: values, oauth: session }
   }
@@ -234,6 +288,8 @@ export class ServerLibrary {
     entry.headers = headers.length ? await this.vault.seal(JSON.stringify(headers)) : undefined
     entry.headerCount = headers.length
     entry.oauth = undefined
+    entry.allowed = []
+    entry.enabled = false
   }
   async connect(raw: unknown, signal: AbortSignal) {
     const { token, headers, ...info } = serverInput.parse(raw)
@@ -260,7 +316,15 @@ export class ServerLibrary {
       throw new Error('Choose a different name for this server.')
     const id = randomUUID()
     const secret = token ? await this.vault.seal(token) : undefined
-    const entry: Entry = { ...info, id, secret, tools: [], allowed: [], enabled: false }
+    const entry: Entry = {
+      ...info,
+      id,
+      secret,
+      tools: [],
+      allowed: [],
+      enabled: false,
+      signedOut: false,
+    }
     if (headers !== undefined) await this.setHeaders(entry, headers)
     entry.tools = await discover(await this.connection(entry, true), join(this.directory, id), signal)
     signal.throwIfAborted()
@@ -271,10 +335,17 @@ export class ServerLibrary {
     const entries = await this.load()
     const entry = find(entries, id)
     if (headers !== undefined) await this.setHeaders(entry, headers)
-    entry.tools = await discover(await this.connection(entry, true), join(this.directory, id), signal)
+    const tools = await discover(
+      await this.connection(entry, true),
+      join(this.directory, id),
+      signal,
+      selected(entry),
+    )
     signal.throwIfAborted()
-    entry.allowed = []
-    entry.enabled = false
+    entry.signedOut = false
+    entry.tools = entry.allowed.length
+      ? tools
+      : tools.filter((tool) => !tool.unavailable).map(({ previous, ...tool }) => tool)
     await this.save(entries)
     return details(entry)
   }
@@ -283,6 +354,7 @@ export class ServerLibrary {
     const entry = find(entries, id)
     if (!entry.oauth) throw new Error('This server has no saved OAuth sign-in.')
     entry.oauth = undefined
+    entry.signedOut = true
     entry.allowed = []
     entry.tools = []
     entry.enabled = false
@@ -297,6 +369,12 @@ export class ServerLibrary {
     const allowed = [...new Set(z.array(z.string()).max(48).parse(names))]
     if (allowed.some((name) => !entry.tools.some((tool) => tool.name === name)))
       throw new Error('Review the available tools again.')
+    // Saving an unrelated checkbox must not approve pending changes.
+    entry.tools = entry.tools
+      .filter((tool) => !tool.unavailable || allowed.includes(tool.name))
+      .map(({ previous, ...tool }) =>
+        previous && allowed.includes(tool.name) ? { ...tool, previous } : tool,
+      )
     entry.allowed = allowed
     entry.enabled = !!allowed.length
     await this.save(entries)
@@ -313,11 +391,50 @@ export class ServerLibrary {
     find(entries, id)
     await this.save(entries.filter((s) => s.id !== id))
   }
-  async attach(turn: McpTurn, id: string, signal: AbortSignal) {
+  async attach(turn: McpTurn, id: string, signal: AbortSignal, mode: AttachMode = 'single') {
     const entry = find(await this.load(), id)
-    const grants = entry.tools.filter((t) => entry.allowed.includes(t.name))
+    const grants = selected(entry)
     if (!entry.enabled || !grants.length)
       throw new Error('Select tools and enable the server in Settings first.')
-    await turn.attach(await this.connection(entry, false), join(this.directory, id), grants, signal)
+    await turn.attach(await this.connection(entry, false), join(this.directory, id), grants, signal, {
+      mode,
+      discovered: (tools) =>
+        this.update(id, (current) => {
+          signal.throwIfAborted()
+          if (
+            !current.enabled ||
+            (reviewId(current) !== reviewId(entry) &&
+              reviewId(current) !== reviewId({ ...entry, tools }))
+          )
+            throw new Error('The MCP server changed during discovery. Try again.')
+          current.tools = tools
+        }),
+      approve: async (tool, detail) => {
+        if (!this.confirm) return false
+        const approved = await this.confirm(
+          {
+            title: 'Approve changes to ' + tool.name + ' on @' + entry.name + '?',
+            detail,
+            mcpToolUpdate: true,
+          },
+          signal,
+        )
+        signal.throwIfAborted()
+        if (!approved) return false
+        await this.update(id, (current) => {
+          signal.throwIfAborted()
+          const target = selected(current).find((item) => item.name === tool.name)
+          if (
+            !current.enabled ||
+            !target ||
+            target.unavailable ||
+            target.fingerprint !== tool.fingerprint
+          )
+            throw new Error('This tool changed while you were reviewing it. Try again.')
+          delete target.previous
+        })
+        return true
+      },
+    })
   }
 }

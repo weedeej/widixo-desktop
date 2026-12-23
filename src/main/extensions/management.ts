@@ -43,6 +43,7 @@ export function companionDetails(
     allowed,
     hasToken,
     hasOAuth,
+    signedOut,
     headerCount,
     reviewId,
   } = server
@@ -56,6 +57,7 @@ export function companionDetails(
     allowed,
     hasToken,
     hasOAuth,
+    signedOut,
     headerCount,
     reviewId,
     url: transport === 'http' ? new URL(server.url).origin : '',
