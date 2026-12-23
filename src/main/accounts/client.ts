@@ -40,6 +40,29 @@ export class Conflict extends Error {
 }
 
 const defaultOrigin = 'https://widixo.weedeej.dev'
+const brokerTimeout = 180000
+
+// The broker can send leading JSON whitespace while the model is working.
+// Discard it as it arrives and only expose the final, complete envelope.
+async function modelReply(response: Response, progress: () => void) {
+  const reader = response.body?.getReader()
+  if (!reader) throw new Error('Unexpected response from Widixo Web.')
+  const decoder = new TextDecoder()
+  let json = ''
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if (!value.byteLength) continue
+    progress()
+    const chunk = decoder.decode(value, { stream: true })
+    json += json ? chunk : chunk.trimStart()
+  }
+  try {
+    return JSON.parse(json + decoder.decode())
+  } catch {
+    throw new Error('Unexpected response from Widixo Web.')
+  }
+}
 
 export function accountOrigin(value = process.env.WIDIXO_ACCOUNT_ORIGIN || defaultOrigin) {
   const url = URL.parse(value)
@@ -177,10 +200,29 @@ export class AccountClient implements Cloud {
   }
   request(path: BrokerPath, data: Record<string, unknown>, signal?: AbortSignal) {
     if (!this.account.providers) throw new Error('Sign in again to use saved API providers.')
-    return this.post(path, data, signal, true)
+    const idle = new AbortController()
+    const expire = () => idle.abort(new Error('The connection to Widixo Web timed out.'))
+    let timer = setTimeout(expire, brokerTimeout)
+    const progress = () => {
+      clearTimeout(timer)
+      timer = setTimeout(expire, brokerTimeout)
+    }
+    const running = signal ? AbortSignal.any([signal, idle.signal]) : idle.signal
+    return this.post(path, data, {
+      signal: running,
+      progress: path !== '/provider' || data.tool === 'cloud_capabilities' ? progress : undefined,
+    })
+      .catch((error) => {
+        running.throwIfAborted()
+        throw error
+      })
+      .finally(() => clearTimeout(timer))
   }
-  private async post(path: string, data: unknown = {}, signal?: AbortSignal, broker = false) {
-    const timeout = AbortSignal.timeout(broker ? 180000 : 30000)
+  private async post(
+    path: string,
+    data: unknown = {},
+    broker?: { signal: AbortSignal; progress?: () => void },
+  ) {
     const original = path === '/analysis/original' ? originalFetch(data) : undefined
     const res = await fetch(this.origin + path, {
       method: 'POST',
@@ -193,9 +235,8 @@ export class AccountClient implements Cloud {
       },
       body: original?.body ?? JSON.stringify(data),
       redirect: 'error',
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      signal: broker?.signal ?? AbortSignal.timeout(30000),
     }).catch(() => {
-      signal?.throwIfAborted()
       throw new Error('Could not reach Widixo Web. Check your connection and try again.')
     })
     if (res.status === 401) throw new SessionExpired()
@@ -218,7 +259,9 @@ export class AccountClient implements Cloud {
       if (!cookie) throw new SessionExpired()
       this.cookie = cookie
     }
-    const reply = await res.json()
+    const reply = broker?.progress ? await modelReply(res, broker.progress) : await res.json()
+    if (broker?.progress && reply?.ok === false && typeof reply.error === 'string')
+      throw new Error(reply.error)
     if (reply?.ok !== true) throw new Error('Unexpected response from Widixo Web.')
     return reply.value
   }
