@@ -16,6 +16,7 @@ VIAddVersionKey "LegalCopyright" "${COPYRIGHT}"
 
 !include "MUI2.nsh"
 !include "x64.nsh"
+!include "Win\WinError.nsh"
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}"
 !define MUI_ICON "widixo.ico"
 !define MUI_UNICON "widixo.ico"
@@ -101,8 +102,24 @@ Section "${PRODUCT}"
     Rename "$INSTDIR\app" "$Backup"
     IfErrors failed
   ${EndIf}
-  Rename "$Stage" "$INSTDIR\app"
-  ${If} ${Errors}
+  ; Windows can still hold files in the staged app after --prepare-tools exits.
+  ; Match the launcher's exit wait and polling interval. MoveFile never replaces
+  ; an existing destination, and reports the reason for a failed rename.
+  System::Call 'kernel32::GetTickCount() i.r2'
+  publish:
+  System::Call 'kernel32::MoveFileW(w "$Stage", w "$INSTDIR\app") i.r0 ?e'
+  Pop $1
+  ${If} $0 == 0
+    ${If} $1 == ${ERROR_ACCESS_DENIED}
+    ${OrIf} $1 == ${ERROR_SHARING_VIOLATION}
+    ${OrIf} $1 == ${ERROR_LOCK_VIOLATION}
+      System::Call 'kernel32::GetTickCount() i.r1'
+      IntOp $1 $1 - $2
+      ${If} $1 < 60000
+        Sleep 200
+        Goto publish
+      ${EndIf}
+    ${EndIf}
     ${If} $Backup != ""
       Rename "$Backup" "$INSTDIR\app"
     ${EndIf}
