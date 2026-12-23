@@ -7,6 +7,7 @@ import { Store } from '../store'
 import { Tools } from '../tools'
 import { assist } from './agent'
 import { Guidance } from './guidance'
+import { CodexCatalog } from './options'
 
 test('model window controls history, summary calls are read-only and native compaction leaves a divider', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'widixo-memory-'))
@@ -29,7 +30,7 @@ test('model window controls history, summary calls are read-only and native comp
       const {id,method,params}=JSON.parse(line)
       const reply=result=>send({id,result})
       if(method==='initialize')reply({})
-      if(method==='config/read')reply({config:{model_context_window:1000000}})
+      if(method==='config/read')reply({config:{model:'editor',model_context_window:1000000}})
       if(method==='thread/start'){
         setup=params
         reply({thread:{id:String(++serial)}})
@@ -38,23 +39,27 @@ test('model window controls history, summary calls are read-only and native comp
       reply({turn:{id:'active'}})
       const event=(method,extra)=>send({method,params:{threadId:params.threadId,...extra}})
       const text=params.input.map(part=>part.text).join(' ')
-      const summary=!params.outputSchema&&!setup.dynamicTools.length
+      const summary=!setup.dynamicTools.length
+      const greeting=text.includes('Current user request: hello')
       const fail=message=>event('turn/completed',{turn:{status:'failed',error:{message}}})
       if(summary&&(setup.config.web_search!=='disabled'||setup.sandbox!=='read-only'||!setup.ephemeral))
         return fail('Summary thread has unsafe options')
-      if(!summary&&!params.outputSchema){
+      if(!summary&&!greeting){
         if(!text.includes('SUMMARIZED DECISION')||!text.includes('Latest correction')||text.includes('Keep the original sound.'))
           return fail('History was not budgeted for the reported window')
         event('item/started',{item:{type:'contextCompaction'}})
         event('item/completed',{item:{type:'contextCompaction'}})
       }
-      const result=params.outputSchema?'{"questions":[]}':summary?'SUMMARIZED DECISION':'Edited.'
+      const result=greeting?'Hello':summary?'SUMMARIZED DECISION':'Edited.'
       event('thread/tokenUsage/updated',{tokenUsage:{modelContextWindow:100000,total:{inputTokens:70,cachedInputTokens:5,outputTokens:9}}})
       event('item/completed',{item:{type:'agentMessage',text:result}})
       event('turn/completed',{turn:{status:'completed'}})
     })
   `,
   )
+  // Usage from the first reply reports a smaller window than config/read.
+  const capabilities = new CodexCatalog()
+  await assist(new Tools(store), 'hello', t.signal, () => {}, { capabilities })
   store.beginTurn('Keep the original sound.')
   for (let i = 0; i < 12; i++) store.log({ role: 'assistant', text: 'Transcript material '.repeat(750) })
   store.beginTurn('Latest correction')
@@ -69,7 +74,7 @@ test('model window controls history, summary calls are read-only and native comp
     'Continue',
     t.signal,
     () => {},
-    {},
+    { capabilities },
     undefined,
     undefined,
     undefined,

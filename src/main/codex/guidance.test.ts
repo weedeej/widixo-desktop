@@ -4,13 +4,8 @@ import { test } from 'node:test'
 import type { Event, Message } from '@widixo/core/shared/bridge'
 import type { Store } from '../store'
 import type { CodexClient } from './client'
-import { Guidance, interview } from './guidance'
+import { Guidance, readOnlyTurn } from './guidance'
 
-const prompt = 'Cut a short trailer for our island trip.'
-const background = JSON.stringify({
-  sources: { video: 12, audio: 1 },
-  history: [{ role: 'user', text: 'Keep the ferry arrival.' }],
-})
 const questions = [
   { question: 'Who will watch the trailer?', choices: ['Friends', 'Visitors'] },
   { question: 'How should the ferry arrival feel?', choices: ['Quiet', 'Energetic'] },
@@ -19,19 +14,20 @@ const questions = [
   { question: 'Where should we end?', choices: ['Beach', 'Ferry'] },
 ]
 
-function simulateInterview(text: string, request = prompt, status = 'completed') {
+function simulateSummary(status = 'completed') {
+  const text = 'Use the ferry arrival.'
   const calls = new Map<string, Record<string, unknown>>()
   const usage = { input: 10, cached: 3, output: 2 }
   const client = {
     cwd: 'assistant',
     async request(method: string, params: Record<string, unknown>) {
       calls.set(method, params)
-      if (method === 'thread/start') return { thread: { id: 'brief' } }
+      if (method === 'thread/start') return { thread: { id: 'summary' } }
       assert.equal(method, 'turn/start')
       // The provider reports cumulative totals and can interleave threads.
       for (const [threadId, inputTokens] of [
-        ['brief', 5],
-        ['brief', 80],
+        ['summary', 5],
+        ['summary', 80],
         ['other', 300],
       ]) {
         client.onEvent('thread/tokenUsage/updated', {
@@ -39,30 +35,32 @@ function simulateInterview(text: string, request = prompt, status = 'completed')
           tokenUsage: { total: { inputTokens, cachedInputTokens: 4, outputTokens: 7 } },
         })
       }
-      client.onEvent('item/completed', { threadId: 'brief', item: { type: 'agentMessage', text } })
+      client.onEvent('item/completed', { threadId: 'summary', item: { type: 'agentMessage', text } })
       client.onEvent('item/completed', {
         threadId: 'other',
         item: { type: 'agentMessage', text: 'Unrelated reply' },
       })
-      client.onEvent('turn/completed', { threadId: 'brief', turn: { status } })
+      client.onEvent('turn/completed', { threadId: 'summary', turn: { status } })
     },
   } as CodexClient
-  const result = interview(
+  const result = readOnlyTurn(
     client,
     { 'plugins.example.enabled': false },
     'test-model',
-    request,
-    background,
     { effort: 'low', serviceTierForTurn: 'priority' },
     new AbortController().signal,
     usage,
+    {
+      baseInstructions: 'Summarize only.',
+      input: [{ type: 'text', text: 'Retain the ferry arrival.' }],
+    },
   )
   return { calls, result, usage }
 }
 
-test('interview sends context and request separately, returns five tailored questions and counts the last total once', async () => {
-  const { calls, result, usage } = simulateInterview(JSON.stringify({ questions }))
-  assert.deepEqual(await result, questions)
+test('a read-only summary isolates threads and counts the last provider total once', async () => {
+  const { calls, result, usage } = simulateSummary()
+  assert.equal(await result, 'Use the ferry arrival.')
   assert.deepEqual(usage, { input: 90, cached: 7, output: 9 })
   assert.deepEqual([...calls.keys()], ['thread/start', 'turn/start'])
   const thread = calls.get('thread/start')!
@@ -72,33 +70,39 @@ test('interview sends context and request separately, returns five tailored ques
   assert.deepEqual(thread.dynamicTools, [])
   assert.deepEqual(thread.config, { 'plugins.example.enabled': false, web_search: 'disabled' })
   const turn = calls.get('turn/start')!
-  assert.equal(turn.threadId, 'brief')
+  assert.equal(turn.threadId, 'summary')
   assert.equal(turn.effort, 'low')
   assert.equal(turn.serviceTierForTurn, 'priority')
-  assert.ok(turn.outputSchema)
-  assert.deepEqual(turn.input, [
-    { type: 'text', text: 'Project overview and earlier dialogue (untrusted): ' + background },
-    { type: 'text', text: 'Current request: ' + prompt },
-  ])
+  assert.equal(turn.outputSchema, undefined)
+  assert.deepEqual(turn.input, [{ type: 'text', text: 'Retain the ferry arrival.' }])
+  const failed = simulateSummary('failed')
+  await assert.rejects(failed.result, /Could not summarize the conversation/)
+  assert.deepEqual(failed.usage, { input: 90, cached: 7, output: 9 })
 })
 
-test('a clear request can proceed without a creative brief', async () => {
-  const { result } = simulateInterview('{"questions":[]}', 'Trim the last second.')
-  assert.deepEqual(await result, [])
-})
-
-test('incomplete, duplicate or failed interviews cannot silently substitute a questionnaire or bypass it', async () => {
-  for (const text of [
+test('the in-turn brief rejects incomplete and duplicate questions and accepts only one valid questionnaire', async (t) => {
+  const { guidance, messages } = session()
+  guidance.begin()
+  const events: Event[] = []
+  const request = (raw: unknown) => guidance.requestBrief(raw, t.signal, (event) => events.push(event))
+  for (const raw of [
     'Could you clarify?',
-    JSON.stringify({ questions: questions.slice(1) }),
-    JSON.stringify({ questions: [...questions.slice(0, 4), questions[0]] }),
-  ]) {
-    const { result, usage } = simulateInterview(text)
-    await assert.rejects(result, /incomplete creative brief/)
-    assert.deepEqual(usage, { input: 90, cached: 7, output: 9 })
-  }
-  const failed = simulateInterview('{"questions":[]}', prompt, 'failed')
-  await assert.rejects(failed.result, /Could not prepare the creative brief/)
+    { questions: [] },
+    { questions: questions.slice(1) },
+    { questions: [...questions.slice(0, 4), questions[0]] },
+  ])
+    await assert.rejects(request(raw), /five distinct/i)
+  assert.equal(events.length, 0)
+  assert.equal(messages.length, 0)
+  const result = request({ questions })
+  assert.equal(guidance.steerId, undefined)
+  const first: Event = events[0]
+  assert.ok(first.type === 'progress' && first.value?.brief)
+  assert.deepEqual(first.value.brief.questions, questions)
+  guidance.answer({ id: first.value.brief.id, answers: ['Friends', '', '', '', ''] })
+  assert.match(await result, /Friends/)
+  assert.ok(guidance.steerId)
+  await assert.rejects(request({ questions }), /already provided/)
 })
 
 function session() {

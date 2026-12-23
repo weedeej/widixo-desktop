@@ -189,7 +189,7 @@ export class ServerLibrary {
       if (!entry.enabled) return []
       const tools = entry.tools
         .filter((tool) => entry.allowed.includes(tool.name))
-        .map((tool) => tool.name)
+        .map(({ name, description }) => ({ name, description }))
       return tools.length ? [{ ...summary(entry), tools }] : []
     })
   }

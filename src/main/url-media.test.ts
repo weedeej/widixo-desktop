@@ -167,7 +167,7 @@ test('an MCP narration result can be imported and edited without sharing its sig
       if (method==='initialize') send({id,result:{}})
       if (method==='config/read') send({id,result:{config:{}}})
       if (method==='thread/start') {
-        if (!params.dynamicTools.some(t => t.name==='import_url')) process.exit(3)
+        if (!['find_tools','run_tool'].every(name=>params.dynamicTools.some(t => t.name===name))) process.exit(3)
         send({id,result:{thread:{id:'mock'}}})
       }
       if (method==='turn/start') {
@@ -177,13 +177,24 @@ test('an MCP narration result can be imported and edited without sharing its sig
       if (!result) return
       if (!result.success) return send({method:'turn/completed',params:{turn:{status:'failed',error:{message:id + ' ' + result.contentItems[0]?.text}}}})
       const data = JSON.parse(result.contentItems[0].text)
-      if (id==='ext_0_narrate') call('import_url',{handle:data.mediaLinks[0].handle,name:'Opening'})
-      if (id==='import_url') {
-        mediaId = data.mediaId
-        call('music_map',{mediaId})
+      if (id==='ext_0_narrate') {
+        call.handle = data.mediaLinks[0].handle
+        return call('find_tools',{query:'import_url, music_map, add_audio_track'})
       }
-      if (id==='music_map') call('add_audio_track',{mediaId,start:0})
-      if (id==='add_audio_track') send({method:'turn/completed',params:{turn:{status:'completed'}}})
+      if (id==='find_tools') {
+        for (const name of ['import_url','music_map','add_audio_track'])
+          if (!data.tools.some(t=>t.name===name)) process.exit(4)
+        return call('run_tool',{name:'import_url',arguments:{handle:call.handle,name:'Opening'}})
+      }
+      if (id==='run_tool' && !mediaId) {
+        mediaId = data.mediaId
+        return call('run_tool',{name:'music_map',arguments:{mediaId}})
+      }
+      if (id==='run_tool' && !call.placed) {
+        call.placed = true
+        return call('run_tool',{name:'add_audio_track',arguments:{mediaId,start:0}})
+      }
+      if (id==='run_tool') send({method:'turn/completed',params:{turn:{status:'completed'}}})
     })
   `,
   )

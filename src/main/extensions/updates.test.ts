@@ -15,12 +15,13 @@ import { SkillLibrary } from './skills'
 import { LiveExtensions } from './updates'
 
 const mcp = String.raw`
-const find = {name:'find_sound',description:'Find an effect',inputSchema:{type:'object',properties:{query:{type:'string'}}}}
+const find = {name:'find_sound',description:'Find an effect like a rainstick',inputSchema:{type:'object',properties:{query:{type:'string'}}}}
+const save = {name:'save_sound',description:'Save the chosen effect',inputSchema:{type:'object',properties:{assetId:{type:'string'}}}}
 require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
   const {method,id,params}=JSON.parse(line)
   const reply=result=>console.log(JSON.stringify({jsonrpc:'2.0',id,result}))
   if(method==='initialize')reply({protocolVersion:params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'mock',version:'1'}})
-  if(method==='tools/list')reply({tools:[find,{...find,name:'unapproved_action'}]})
+  if(method==='tools/list')reply({tools:[find,save,{...find,name:'unapproved_action',description:'marimba'}]})
   if(method==='tools/call')reply({content:[{type:'text',text:params.name+' '+params.arguments.query+' '+process.env.CUTLINE_LIVE_TEST}]})
 })
 `
@@ -252,6 +253,7 @@ test('an accepted mention remains discoverable across restarts without replaying
   const { store, ext, updates, signal, guidance, update, server } = await fixture(t)
   guidance.begin()
   await guidance.steer(await update('Use $pacing and @sounds'))
+  assert.match(JSON.stringify((await updates.open({ name: '$pacing' })).data), /314159/)
   await updates.close()
   for (let i = 0; i < 15; i++) store.beginTurn('Adjust the timing.')
   const reopened = new Store(store.root)
@@ -295,6 +297,109 @@ test('unreadable MCP settings leave skill discovery and ordinary edits usable', 
   await assert.rejects(updates.open({ name: '@sounds' }), /enabled extension/)
 })
 
+test('search and name listing work offline before opening one approved server tool', async (t) => {
+  const { updates, ext, server, signal } = await fixture(t)
+  await ext.servers.allow(server.id, ['find_sound', 'save_sound'])
+  delete process.env.CUTLINE_LIVE_TEST
+  assert.deepEqual(await updates.search('hello', []), [])
+  const index = await updates.search('servers', [])
+  assert.deepEqual(
+    index.map((entry) => entry.name),
+    ['@sounds'],
+  )
+  assert.doesNotMatch(JSON.stringify(index), /Audio library|find_sound|inputSchema/)
+  const matches = await updates.search('find_sound', [])
+  assert.deepEqual(
+    matches.map((entry) => entry.name),
+    ['@sounds'],
+  )
+  assert.deepEqual(await updates.search('rainstick', []), matches)
+  assert.deepEqual(await updates.search('marimba', []), [])
+  assert.doesNotMatch(
+    JSON.stringify(matches),
+    /rainstick|unapproved_action|fixture-token|inputSchema|tool.cjs/,
+  )
+  assert.deepEqual((await updates.open({ name: '@sounds' })).data, {
+    tools: ['find_sound', 'save_sound'],
+  })
+  await assert.rejects(updates.open({ name: '@sounds', tool: 'unapproved_action' }), /approved/)
+  process.env.CUTLINE_LIVE_TEST = 'fixture-token'
+  const { data } = await updates.open({ name: '@sounds', tool: 'find_sound' })
+  assert.doesNotMatch(JSON.stringify(data), /save_sound|assetId|unapproved_action|fixture-token/)
+  assert.ok('tools' in data && data.tools && typeof data.tools[0] !== 'string')
+  assert.match(data.tools[0].description, /find_sound/)
+  const call = updates.resolve({ handle: data.tools[0].handle, arguments: { query: 'rain' } })
+  const reply = await call.mcp.call(call.name, call.args, signal)
+  assert.deepEqual(reply.data.untrustedResult, ['find_sound rain [private]'])
+})
+
+test('a server mentioned at startup defers individual tool schemas and calls only the selected tool', async (t) => {
+  const { store, signal, guidance, update, ext, server } = await fixture(t)
+  await ext.servers.allow(server.id, ['find_sound', 'save_sound'])
+  const { prompt, references } = await update('Use @sounds')
+  const dir = join(store.root, 'assistant')
+  await mkdir(dir, { recursive: true })
+  await writeFile(
+    join(dir, 'app-server'),
+    `
+    const send=packet=>console.log(JSON.stringify(packet))
+    const call=(id,tool,args)=>send({id,method:'item/tool/call',params:{tool,arguments:args}})
+    require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {method,id,params,result}=JSON.parse(line)
+      const reply=result=>send({id,result})
+      if(method==='initialize') reply({})
+      if(method==='config/read') reply({config:{}})
+      if(method==='thread/start'){
+        if(params.dynamicTools.some(t=>t.name.startsWith('ext_')))process.exit(2)
+        reply({thread:{id:'test'}})
+      }
+      if(method==='turn/start'){
+        const input=JSON.stringify(params.input)
+        if(!input.includes('find_sound') || !input.includes('save_sound') ||
+           /unapproved_action|assetId|fixture-token|Find an effect/.test(input))process.exit(3)
+        reply({turn:{id:'turn'}})
+        call('select','open_extension',{name:'@sounds',tool:'find_sound'})
+      }
+      if(id==='select'){
+        const {tools}=JSON.parse(result.contentItems[0].text)
+        if(!result.success || tools.length!==1 || !tools[0].inputSchema.properties.query ||
+            /assetId|unapproved_action/.test(JSON.stringify(tools)))process.exit(4)
+        call('run','call_mentioned_tool',{handle:tools[0].handle,arguments:{query:'rain'}})
+      }
+      if(id==='run'){
+        if(!result.success || !result.contentItems[0].text.includes('find_sound rain [private]'))process.exit(5)
+        send({method:'turn/completed',params:{turn:{status:'completed'}}})
+      }
+    })
+    `,
+  )
+  const initial = await ext.prepare(store.project, prompt, references, signal)
+  try {
+    await assist(new Tools(store), prompt, signal, () => {}, {}, undefined, undefined, initial, guidance)
+  } finally {
+    await initial?.mcp.close()
+  }
+  assert.match(JSON.stringify(store.messages), /@sounds · find sound/)
+  assert.doesNotMatch(JSON.stringify(store.messages), /rain|fixture-token|save_sound|assetId/)
+})
+
+test('a live server mention supplies only approved names until a tool is selected', async (t) => {
+  const { updates, ext, server, update } = await fixture(t)
+  await ext.servers.allow(server.id, ['find_sound', 'save_sound'])
+  const { prompt, references } = await update('Use @sounds')
+  const staged = await updates.prepare(prompt, references)
+  assert.ok(staged)
+  const input = staged.input.map((part) => part.text).join(' ')
+  assert.match(input, /find_sound/)
+  assert.match(input, /save_sound/)
+  assert.doesNotMatch(input, /unapproved_action|handle|inputSchema|assetId|fixture-token/)
+  await assert.rejects(updates.open({ name: '@sounds', tool: 'save_sound' }), /enabled extension/)
+  staged.accept()
+  const { data } = await updates.open({ name: '@sounds', tool: 'save_sound' })
+  assert.match(JSON.stringify(data), /assetId/)
+  assert.doesNotMatch(JSON.stringify(data), /find_sound|unapproved_action|fixture-token/)
+})
+
 test('a follow-up can load a previous guide and discover an approved tool without repeating mentions', async (t) => {
   const { store, ext, updates, signal, guidance, update } = await fixture(t)
   const dir = join(store.root, 'assistant')
@@ -314,7 +419,7 @@ test('a follow-up can load a previous guide and discover an approved tool withou
       if(method==='initialize') reply({})
       if(method==='config/read') reply({config:{}})
       if(method==='thread/start'){
-        discovery=params.dynamicTools.some(t=>t.name==='open_extension')
+        discovery=['open_extension','find_tools'].every(name=>params.dynamicTools.some(t=>t.name===name))
         reply({thread:{id:'test'}})
       }
       if(method==='turn/start'){
@@ -324,11 +429,20 @@ test('a follow-up can load a previous guide and discover an approved tool withou
           return done()
         }
         if(params.input.some(item=>item.text?.includes('Current user request: Use $pacing'))) return done()
-        const input=params.input.find(item=>item.text?.startsWith('Enabled extensions'))
-        if(!input || !discovery || input.text.includes('unapproved_action')) return fail('Unexpected directory or tool list')
-        const entries=JSON.parse(input.text.slice(input.text.indexOf('[')))
-        if(!entries.some(e=>e.name==='$pacing' && e.previous) ||
-            !entries.some(e=>e.name==='@sounds' && !e.previous && e.tools.includes('find_sound')))return fail('Missing previous guide or newly discovered server')
+        if(!discovery || /Enabled extensions|@sounds|find_sound|unapproved_action|314159/.test(JSON.stringify(params.input)))
+          return fail('Unexpected extension metadata or tool list at startup')
+        call('previous','find_tools',{query:'previous'})
+      }
+      if(id==='previous'){
+        const entries=JSON.parse(result.contentItems[0].text).extensions
+        if(!entries.some(e=>e.name==='$pacing' && e.previous) || JSON.stringify(entries).includes('@sounds'))
+          return fail('Missing previous guide or unrelated server in previous selections')
+        call('discover','find_tools',{query:'sound'})
+      }
+      if(id==='discover'){
+        const entries=JSON.parse(result.contentItems[0].text).extensions
+        if(!entries.some(e=>e.name==='@sounds' && !e.previous && e.tools.includes('find_sound')) ||
+           /unapproved_action|save_sound|fixture-token/.test(JSON.stringify(entries))) return fail('Unexpected server directory')
         call('guide', 'open_extension', {name:'$pacing'})
       }
       if(id==='guide'){

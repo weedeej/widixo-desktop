@@ -238,7 +238,10 @@ async function codex(t: TestContext, store: Store, args: object, scenario: strin
     join(cwd, 'app-server'),
     `
     const send = value => console.log(JSON.stringify(value))
-    const post = id => send({id,method:'item/tool/call',params:{tool:'http_request',arguments:${JSON.stringify(args)}}})
+    const post = id => {
+      if (!post.enabled) return finish('HTTP was not available for the requested webhook.')
+      send({id,method:'item/tool/call',params:{tool:'http_request',arguments:${JSON.stringify(args)}}})
+    }
     const finish = message => send({method:'turn/completed',params:{
       turn:message ? {status:'failed',error:{message}} : {status:'completed'}
     }})
@@ -247,7 +250,8 @@ async function codex(t: TestContext, store: Store, args: object, scenario: strin
       if (method === 'initialize') send({id,result:{}})
       if (method === 'config/read') send({id,result:{config:{}}})
       if (method === 'thread/start') {
-        if (!params.dynamicTools.some(t => t.name === 'http_request')) process.exit(2)
+        if (!params.dynamicTools.some(t => t.name === 'find_tools')) process.exit(2)
+        if (params.dynamicTools.some(t => t.name === 'http_request')) post.enabled = true
         send({id,result:{thread:{id:'editor'}}})
       }
       if (method === 'turn/start') send({id,result:{}})
@@ -280,6 +284,47 @@ test('Codex can read an approved HTTP result without putting the request or resp
   const saved = new Store(store.root)
   assert.ok(saved.messages.some((m) => m.role === 'tool'))
   assert.doesNotMatch(JSON.stringify(saved.messages), /private-path|private-body|response-private/)
+})
+
+test('a discovered HTTP tool still needs desktop approval and cannot retry a denial', async (t) => {
+  const { store, command, received } = await fixture(t)
+  const tools = await codex(
+    t,
+    store,
+    command.args,
+    `
+    const request = id => send({id,method:'item/tool/call',params:{
+      tool:'run_tool',arguments:{name:'http_request',arguments:${JSON.stringify(command.args)}}
+    }})
+    if(method==='turn/start'){
+      if(post.enabled) return finish('Unexpected preload')
+      send({id:'find',method:'item/tool/call',params:{tool:'find_tools',arguments:{query:'http_request'}}})
+    }
+    if(id==='find'){
+      const data=JSON.parse(result.contentItems[0].text)
+      if(!data.tools.some(tool=>tool.name==='http_request')||!data.guidance.includes('do not resend'))
+        return finish('Missing request schema or guidance')
+      request('first')
+    }
+    if(id==='first') {
+      if(result.success) return finish('Skipped approval')
+      request('repeat')
+    }
+    if(id==='repeat') finish()
+  `,
+  )
+  let approvals = 0
+  tools.confirmHost = async () => {
+    approvals++
+    return false
+  }
+  await assert.rejects(
+    assist(tools, 'Submit the reviewed form.', t.signal, () => {}, {}),
+    /blocked a repeated HTTP request/i,
+  )
+  assert.equal(approvals, 1)
+  assert.deepEqual(received, [])
+  assert.doesNotMatch(JSON.stringify(store.messages), /private-path|private-body|response-private/)
 })
 
 test('Codex stops a repeated failed HTTP request and cancels queued edits', async (t) => {
@@ -440,6 +485,7 @@ test('Codex sees an interrupted HTTP request as background when asked to continu
     `
     if (method === 'turn/start') {
       const text = params.input.map(item => item.text).join(' ')
+      if (post.enabled) return finish('Continuation must not auto-select another HTTP request.')
       if (!/HTTP request failed[^"]*continue[^"]*retry/i.test(text))
         return finish('Missing earlier HTTP failure context.')
       finish()

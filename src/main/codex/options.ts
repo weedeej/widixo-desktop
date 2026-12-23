@@ -77,6 +77,7 @@ export function modelCatalog(
 // provider. A model alias on a different endpoint may have different inputs.
 export class CodexCatalog {
   private cache = new CapabilityCache()
+  private readonly windows = new Map<string, number>()
   private scope?: string
   private plugin?: boolean
 
@@ -86,10 +87,22 @@ export class CodexCatalog {
     const scope = createHash('sha256')
       .update(JSON.stringify([account, id, url]))
       .digest('hex')
-    if (scope !== this.scope) this.cache = new CapabilityCache()
+    if (scope !== this.scope) {
+      this.cache = new CapabilityCache()
+      this.windows.clear()
+    }
     this.scope = scope
     this.plugin = videoPlugin
     return modelCatalog(models, config, videoPlugin, this.cache)
+  }
+
+  // The CLI reports its effective window with usage. Reuse that observation
+  // on this route without making a separate model request before each turn.
+  contextWindow(model: string) {
+    return this.windows.get(model)
+  }
+  observeWindow(model: string, tokens: number) {
+    if (model && Number.isSafeInteger(tokens) && tokens > 0) this.windows.set(model, tokens)
   }
 
   // A failed turn may already have made edits. Learn for the next turn and
