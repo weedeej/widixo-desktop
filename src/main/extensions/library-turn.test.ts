@@ -70,7 +70,9 @@ test('named and selected templates require the exact enabled version before star
       turn.libraries = [item]
       await assert.rejects(
         turn.execute(command, t.signal),
-        turn instanceof ApiDesktopTools ? /inspect_template.*UI Libraries/ : /@example\/icons@1\.2\.3/,
+        turn instanceof ApiDesktopTools
+          ? /inspect_template.*Settings > Libraries/
+          : /@example\/icons@1\.2\.3 in Settings > Libraries/,
       )
       assert.equal(store.story, undefined)
     }

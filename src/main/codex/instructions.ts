@@ -27,7 +27,7 @@ If an HTTP request was declined, failed, had an uncertain outcome or returned om
   ],
   [
     /template|draft_|composition|remotion|script|package/,
-    `enabledLibraries lists installed UI libraries with exact versions. Use relevant ones automatically and honor explicit library mentions. Import by package name in the Remotion entry. Drive motion from useCurrentFrame and useVideoConfig, including third-party animations. Avoid wall-clock timers, CSS transitions, autoplay and unseeded randomness. Check requiredLibraries before using a template. If a pin is missing, disabled or mismatched, explain which exact version to enable in Settings > UI Libraries. Never install or substitute a missing or disabled UI library yourself. UI libraries do not require open_extension.`,
+    `enabledLibraries lists enabled libraries with exact versions. Use relevant ones automatically and honor explicit library mentions. Import by package name in the Remotion entry. Drive motion from useCurrentFrame and useVideoConfig, including third-party animations. Avoid wall-clock timers, CSS transitions, autoplay and unseeded randomness. Check requiredLibraries before using a template. If a pin is missing, disabled or mismatched, explain which exact version to enable in Settings > Libraries. Never install or substitute a missing or disabled library yourself. Libraries do not require open_extension.`,
   ],
   [
     /youtube/,

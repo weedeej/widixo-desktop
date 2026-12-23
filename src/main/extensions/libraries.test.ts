@@ -14,7 +14,7 @@ async function profile(t: TestContext) {
   return root
 }
 
-test('UI libraries accept only public package names and exact versions, and protect the renderer', async (t) => {
+test('Libraries accept only public package names and exact versions, and protect the renderer', async (t) => {
   const registry = new LibraryRegistry(await profile(t))
   for (const name of [
     '../local',
@@ -54,7 +54,7 @@ test('registry search recovers after an error and exact names work without the s
   assert.deepEqual(await registry.search('animated charts', t.signal), [item])
 })
 
-test('UI library versions list only published exact releases, latest first, without installing', async (t) => {
+test('Library versions list only published exact releases, latest first, without installing', async (t) => {
   const registry = new LibraryRegistry(await profile(t))
   const name = '@example/kit'
   const release = (version: string) => ({ name, version })

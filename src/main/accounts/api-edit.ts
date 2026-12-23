@@ -29,7 +29,7 @@ const compositionTools: ToolCatalog = {
   ...templateTools,
   render_composition: {
     description:
-      'Render a self-contained Remotion TSX entry with registerRoot and a matching composition ID under the desktop access setting. Use enabled UI library imports and frame-driven motion. Preview by default, or set preview=false to add to Media.',
+      'Render a self-contained Remotion TSX entry with registerRoot and a matching composition ID under the desktop access setting. Use enabled library imports and frame-driven motion. Preview by default, or set preview=false to add to Media.',
     schema: composition,
   },
 }
@@ -116,9 +116,7 @@ export class ApiDesktopTools extends Tools implements ApiTools {
         // The API path filter also redacts scoped npm names. Direct the model
         // to the validated template metadata instead of passing through paths.
         if (error instanceof MissingLibraries && error.message.includes('/'))
-          throw new Error(
-            'Use inspect_template and enable its exact versions in Settings > UI Libraries.',
-          )
+          throw new Error('Use inspect_template and enable its exact versions in Settings > Libraries.')
         throw error
       }
     }
@@ -164,7 +162,7 @@ export class ApiEdit {
     const refs = mentions.safeParse(args.references)
     if (!refs.success)
       throw new Error(
-        'API edits support media, clips, skills and UI libraries. Remove server mentions before sending.',
+        'API edits support media, clips, skills and libraries. Remove server mentions before sending.',
       )
     if (!refs.data.length) return
     const options = referenceOptions(this.store.project, {

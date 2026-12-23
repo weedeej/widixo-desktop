@@ -748,7 +748,7 @@ test('paired MCP requests respect desktop approvals, redact host configuration, 
   assert.equal((await command('server_list')).status, 401)
 })
 
-test('a companion can search UI libraries but cannot change them without desktop approval', async (t) => {
+test('a companion can search libraries but cannot change them without desktop approval', async (t) => {
   const { command, controller, pair } = await desktop(t)
   const registry = controller.extensions.libraries
   const pin = { name: '@example/icons', version: '1.2.3' }
@@ -769,6 +769,7 @@ test('a companion can search UI libraries but cannot change them without desktop
     ['library_remove', { name: pin.name }],
   ] as const) {
     const declined = await review.review(command(tool, args), (action) => {
+      assert.match(action.title, /this library (for|from) all projects/)
       assert.ok(action.detail.includes(pin.name))
       return false
     })

@@ -46,7 +46,7 @@ If you previously signed in at `widixo.a2aletheia.com`, sign in again with the s
 
 API edits use the Web broker, which tries Responses first and falls back to Chat Completions when Responses is unavailable. Tests and editing can incur provider charges. Each connection has separate video and audio analysis permissions shared with Web. Desktop decodes samples and executes edits locally. On supported connections, a separate opt-in for the default model allows the broker to send entire original files to the provider, including metadata and embedded audio. Changing the default model clears this permission. Original videos require both video and audio analysis. With audio analysis alone, only WAV and MP3 originals are eligible. The paired Android and web companions use the desktop selection.
 
-Desktop sends the enabled UI library names and versions to the selected assistant. API providers can submit a self-contained Remotion composition. In **Request approval** mode, review the entire TSX entry before allowing it to run. **Full access** lets the assistant save, render and import the composition without prompting. MCP, general-purpose scripts and assistant-initiated dependency installs still require Codex CLI.
+Desktop sends the enabled library names and versions to the selected assistant. API providers can submit a self-contained Remotion composition. In **Request approval** mode, review the entire TSX entry before allowing it to run. **Full access** lets the assistant save, render and import the composition without prompting. MCP, general-purpose scripts and assistant-initiated dependency installs still require Codex CLI.
 
 Signed-in projects save locally and sync edits, history, checkpoints, storyboards, templates, annotations and conversations. Desktop and Web check for changes when they regain focus and the editor is idle. Choose **Sync now** on Desktop to check manually. Relink original files once on each device. File paths, previews, exports, Codex credentials and host permissions stay local. If two clients edit the same document, **Load synced copy** saves the local state to a `conflict-*.json` backup in that account's projects directory before loading the shared version.
 
@@ -89,7 +89,7 @@ Setup downloads the [pinned official yt-dlp release](https://github.com/yt-dlp/y
 Open Assistant on the desktop or a paired phone. Type a prefix or tap its button. Search by typing. On desktop, use the arrow keys and Enter to select a match. On mobile, tap a match. New Line inserts a line break and Send submits the message. Remove a mention with the × on its chip. Settings has a searchable category list. Use Ctrl+F within Settings to find a category, model, skill or server.
 
 - `/` opens commands. Try `/beat`, `/review` or `/rough-cut` to insert an editable brief. Read it, add details and press Send. Commands like `/model`, `/export`, `/skills` and `/mcp` open the corresponding controls.
-- `@` selects a project source, an individual timeline clip, an enabled UI library or an enabled MCP server. Widixo resolves the mention to an ID before sending. Mentioned visual sources get priority in the initial storyboard samples. Other project context remains available.
+- `@` selects a project source, an individual timeline clip, an enabled library or an enabled MCP server. Widixo resolves the mention to an ID before sending. Mentioned visual sources get priority in the initial storyboard samples. Other project context remains available.
 - `$` selects editing guidance. Assistant can reuse relevant guides in follow-ups. Try `$remotion-audio`. Selected instructions go to Codex with the request. Skills work without MCP.
 
 ### HTTP requests
@@ -104,9 +104,11 @@ Desktop imports successful WAV responses directly into **Media**. For speech gen
 
 The assistant receives text responses. Use HTTPS for sensitive data and keep credentials out of requests. For a private network service, use its IP address. Widixo checks other hostnames for public addresses and does not follow redirects.
 
-### UI Libraries
+### Libraries
 
-Click the puzzle piece beside the theme and settings controls, or open **Settings → UI Libraries**. Search the public npm registry, click a package name to inspect it on npm, and review its exact version before choosing **Install**. The desktop needs Node.js and npm for installation and custom rendering. Use packages you trust. An installed package can execute code when a composition imports it. Libraries that require their own build pipeline or interactive browser input may need adaptation.
+Click the puzzle piece beside the theme and settings controls, or open **Settings → Libraries**. Browse **Recommended** or search the public npm registry. Click a package name to inspect it on npm and review its exact version before choosing **Install**. The desktop needs Node.js and npm for installation and custom rendering. Use packages you trust. An installed package can execute code when a composition imports it. Libraries that require their own build pipeline or interactive browser input may need adaptation.
+
+**Recommended** lists Sculta WASM (`sculta-3d`) as an optional modeling library. Widixo ships the recommendation only. The [3D guide](assets/reference/3d.md) works with the available libraries and the user's selection.
 
 Install once for all projects in the current Desktop profile. Android and the paired web app use that same catalog. Approve changes requested by a paired device on Desktop. Switch a library off to keep its files and hide it from new compositions. To change its version, select a published version from the dropdown and choose **Update**. Use the trash icon and confirm **Uninstall** to remove the library from the profile. Previously rendered videos remain in their projects.
 
@@ -142,7 +144,7 @@ Android and the web companion manage the active desktop profile’s skills and M
 
 In an empty project, open **Templates**, choose a template, enter a **Prompt** and select **Create from prompt**. For example, try “Open with the words Midnight Market, then reveal the opening date in a neon title sequence.” Assistant can make editable titles or generate a custom Remotion scene. Review the draft before applying it. You can also start without footage in an existing project by clearing the source selection.
 
-When you save or customize a template, **Required UI libraries** lets you choose an installed package or enter an npm name and select a published version from the dropdown. A template can have no requirements. Saving a cut picks up the versions used by its generated compositions. A template carries the package list across projects. Install, enable or change versions in **UI Libraries** if the template flags a mismatch.
+When you save or customize a template, **Required libraries** lets you choose an installed package or enter an npm name and select a published version from the dropdown. A template can have no requirements. Saving a cut picks up the versions used by its generated compositions. A template carries the package list across projects. Install, enable or change versions in **Libraries** if the template flags a mismatch.
 
 To revise a saved template, ask Assistant “Update Midnight Market to use slower title entrances and keep its library versions.” Assistant edits the same template and increments its version. A built-in template can be customized and saved as a copy. See [Template and library integration](docs/template-libraries.md) for the data model, rendering path and Web port guide.
 
@@ -181,7 +183,7 @@ The Windows host ships a prebuilt React composition, headless renderer, fonts an
 
 Timeline production and previews run directly on the host through the packaged Remotion renderer and FFmpeg. Docker is unnecessary. For custom compositions, install Node.js and npm, then open **Settings → Production workspace** to prepare the pinned dependencies. Python and Bash use the host’s installations when needed.
 
-Choose the access mode below the Assistant message box or in **Settings → Production workspace**. **Request approval** is the default. Review each script, file write, package install, custom composition or workspace import on the desktop. **Allow once** applies only to the displayed action. **Full access** skips these prompts and HTTP approvals for both Codex and API assistants across all projects and paired devices until you switch back. Only the desktop can change access or approve an action. Custom code runs with your file and network permissions. Standard timeline edits and renders need no approval. UI library changes requested from a companion still require desktop approval. MCP tools keep their separate permissions.
+Choose the access mode below the Assistant message box or in **Settings → Production workspace**. **Request approval** is the default. Review each script, file write, package install, custom composition or workspace import on the desktop. **Allow once** applies only to the displayed action. **Full access** skips these prompts and HTTP approvals for both Codex and API assistants across all projects and paired devices until you switch back. Only the desktop can change access or approve an action. Custom code runs with your file and network permissions. Standard timeline edits and renders need no approval. Library changes requested from a companion still require desktop approval. MCP tools keep their separate permissions.
 
 ### Background tasks and reviews
 

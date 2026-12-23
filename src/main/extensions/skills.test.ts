@@ -39,6 +39,15 @@ test('Remotion guides are selectable by name, independently disabled and protect
   assert.ok((await reload.read(best.id)).content)
 })
 
+test('the 3D skill remains available without a modeling library and covers frame-driven animation', async (t) => {
+  const { skills } = await library(t)
+  const guide = await skills.read('bundled:3d')
+  assert.equal(guide.name, 'remotion-3d')
+  assert.match(guide.description, /3D modeling/i)
+  assert.match(guide.content, /enabledLibraries/)
+  assert.match(guide.content, /useCurrentFrame/)
+})
+
 test('import preserves the selected document and folded YAML, without loading neighboring files or metadata', async (t) => {
   const { root, skills } = await library(t)
   const file = join(root, 'SKILL.md')

@@ -22,7 +22,7 @@ function projectLibraries(folder, libraries, used) {
           if (data.context.slice(folder.length).split(sep).includes('node_modules')) return
           const name = packageName(data.request)
           const root = roots.get(name)
-          if (root === null) throw new Error('Reinstall ' + name + ' in UI Libraries.')
+          if (root === null) throw new Error('Reinstall ' + name + ' in Libraries.')
           if (root) data.context = root
         })
         factory.hooks.afterResolve.tap(plugin, ({ context, request, createData }) => {

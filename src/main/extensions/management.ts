@@ -8,9 +8,9 @@ import { libraryName, libraryVersion } from './libraries'
 // The companion can edit the active desktop's library. It never supplies
 // a desktop file path for import, reads saved arguments or answers prompts.
 export const extensionActions = {
-  library_install: 'Installing UI library',
-  library_toggle: 'Updating UI library',
-  library_remove: 'Uninstalling UI library',
+  library_install: 'Installing library',
+  library_toggle: 'Updating library',
+  library_remove: 'Uninstalling library',
   skill_install: 'Installing skills',
   skill_save: 'Saving skill',
   skill_category: 'Updating skill',
@@ -90,18 +90,18 @@ export async function manageExtension(
     case 'library_install': {
       const name = libraryName.parse(a.name)
       const version = libraryVersion.parse(a.version)
-      await approval('Install this UI library for all projects?', name + '@' + version)
+      await approval('Install this library for all projects?', name + '@' + version)
       return libraries.install(name, version, signal)
     }
     case 'library_toggle': {
       const name = libraryName.parse(a.name)
       const enabled = z.boolean().parse(a.enabled)
-      await approval((enabled ? 'Enable' : 'Disable') + ' this UI library for all projects?', name)
+      await approval((enabled ? 'Enable' : 'Disable') + ' this library for all projects?', name)
       return libraries.toggle(name, enabled, signal)
     }
     case 'library_remove': {
       const name = libraryName.parse(a.name)
-      await approval('Uninstall this UI library from all projects?', name)
+      await approval('Uninstall this library from all projects?', name)
       return libraries.remove(name, signal)
     }
     case 'skill_install': {

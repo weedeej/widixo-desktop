@@ -112,7 +112,7 @@ export class Tools {
       throw new MissingLibraries(
         'Install and enable ' +
           missing.map(({ name, version }) => name + '@' + version).join(', ') +
-          ' in Settings > UI Libraries before using this template.',
+          ' in Settings > Libraries before using this template.',
       )
   }
   // Manual editing shares this tool catalog, but only the assistant must

@@ -7,6 +7,7 @@ Use search_remotion to find a local guide by name or API. Use read_remotion with
 - Plan the scenes with [creation and layout](remotion-create.md).
 - Write [React markup](remotion-markup.md) and [composition registrations](compositions.md).
 - Use [timeline structure](timeline-structure.md), [video editing](video-editing.md) and [timing](timing.md) to keep edits understandable.
+- For 3D shots, follow the [modeling, lighting and animation guide](3d.md).
 - Reuse [local media](remotion-multimedia.md), [captions](remotion-captions.md), [maps](remotion-maps.md), [interactivity](remotion-interactivity.md), [audio](audio.md) and [effects](effects.md) as appropriate.
 - Check [rendering and review](remotion-render.md) and [API documentation](remotion-docs.md).
 

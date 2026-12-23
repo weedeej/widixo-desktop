@@ -141,7 +141,7 @@ export class LibraryRegistry {
       return catalog.parse(JSON.parse(await readFile(this.index, 'utf8')))
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
-      throw new Error('Could not read the desktop UI library catalog.')
+      throw new Error('Could not read the desktop library catalog.')
     }
   }
 
@@ -174,7 +174,7 @@ export class LibraryRegistry {
       if (data.name !== name || data.version !== version) throw new Error()
       return root
     } catch {
-      throw new Error('Reinstall ' + name + '@' + version + ' in UI Libraries.')
+      throw new Error('Reinstall ' + name + '@' + version + ' in Libraries.')
     }
   }
 
@@ -249,7 +249,7 @@ export class LibraryRegistry {
   async toggle(name: string, enabled: boolean, signal: AbortSignal) {
     return this.change(signal, async (items) => {
       const entry = items.find((entry) => entry.name === name)
-      if (!entry) throw new Error('This UI library is no longer installed.')
+      if (!entry) throw new Error('This library is no longer installed.')
       if (enabled) await this.check(entry)
       entry.enabled = enabled
       return item(entry)
@@ -259,7 +259,7 @@ export class LibraryRegistry {
   async remove(name: string, signal: AbortSignal) {
     return this.change(signal, async (items) => {
       const index = items.findIndex((entry) => entry.name === name)
-      if (index < 0) throw new Error('This UI library is no longer installed.')
+      if (index < 0) throw new Error('This library is no longer installed.')
       items.splice(index, 1)
     })
   }

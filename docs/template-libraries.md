@@ -1,15 +1,21 @@
-# Templates and UI libraries
+# Templates and libraries
 
 Desktop Standard, Desktop Local and both paired clients share the same template editor. The active Desktop profile owns installed packages. The Android app and the paired PWA send commands to that host. Standalone Widixo Web has its own runtime and does not enable these features.
 
 ## Try it
 
-1. Select **Extensions** in the top bar or open **Settings → UI Libraries**. Search npm for `motion`. Click its name to check the package page, select a version and choose **Install**. When working from a companion, approve the request on Desktop.
-2. Start a new project and open **Templates**. Customize a template, give the copy a name and select the library under **Required UI libraries**. The template records the exact selected version.
+1. Select **Extensions** in the top bar or open **Settings → Libraries**. Search npm for `motion`. Click its name to check the package page, select a version and choose **Install**. When working from a companion, approve the request on Desktop.
+2. Start a new project and open **Templates**. Customize a template, give the copy a name and select the library under **Required libraries**. The template records the exact selected version.
 3. Choose the saved template and enter a prompt such as “Reveal the festival name, then bring in the dates as sliding cards.” Select **Create from prompt**. Review any generated code before approving it. Review the resulting rough cut, then apply it or ask for a revision.
 4. In Assistant, try “Update the festival template to fade the dates in, and keep the current library version.” Inspect the template to see the new revision. You can also type `@` in the composer to select an enabled library directly.
 
 Changing an installed version affects future renders across projects in that profile. Existing rendered clips remain playable. If a template calls for a different version, change the installed version or edit the template. The template itself never authorizes an install.
+
+## Recommended libraries
+
+The shared [Libraries panel](https://github.com/weedeej/widixo-core/blob/main/src/ui/Extensions.tsx) lists Sculta WASM (`sculta-3d`) under **Recommended**. This entry is metadata only. Choosing **Install** uses the same version picker, npm registry and approval rules as a search result. npm downloads the complete package to Desktop. Widixo ships no modeling engine and adds no package-specific loader. The [3D skill](../assets/reference/3d.md) keeps its `remotion-3d` name and describes how to model, animate and review a shot with available libraries.
+
+To verify, open **Libraries** on Desktop and a paired client. Check that the recommendation alone leaves the installed catalog and assistant mentions unchanged. Decline a paired install and confirm the same result. Approve an install on Desktop, check the selected version appears once, then disable the library and check that it disappears from mentions. After uninstalling, check that the recommendation returns. Confirm the 3D skill remains available throughout.
 
 ## Data contracts
 
