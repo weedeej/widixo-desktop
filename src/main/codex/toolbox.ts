@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { findTools, findToolsTool, suggestTools, toolIndex } from '@widixo/core/assistant/tool-discovery'
 import { editingGuidance } from './instructions'
+import { agentTools } from './subagents'
 
 const invocation = z.strictObject({
   name: z.string().min(1),
@@ -20,9 +21,21 @@ type Tool = { name: string; description: string; inputSchema: unknown; type: str
 // Codex fixes the function list when the thread opens. Only host-filtered
 // definitions may become callable, and only for the lifetime of this turn.
 // Extensions use separate opaque handles and never enter this dispatch map.
-export function toolbox(catalog: Tool[], prompt: string, extract: boolean, media: string) {
-  const guidance = editingGuidance(media)
-  const initial = extract ? catalog : suggestTools(catalog, prompt)
+export function toolbox(
+  catalog: Tool[],
+  prompt: string,
+  extract: boolean,
+  media: string,
+  nativeCodex = false,
+) {
+  const guidance = editingGuidance(media, nativeCodex)
+  // Keep the native agent tool names free. Widixo's read-only helpers remain
+  // available through find_tools and run_tool.
+  const initial = extract
+    ? catalog
+    : suggestTools(catalog, prompt).filter(
+        ({ name }) => !nativeCodex || !Object.hasOwn(agentTools, name),
+      )
   if (initial.some((tool) => tool.name === 'inspect_ranges')) {
     const audio = catalog.find((tool) => tool.name === 'inspect_audio')
     if (audio && !initial.includes(audio)) initial.push(audio)

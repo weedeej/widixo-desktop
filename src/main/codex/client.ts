@@ -3,6 +3,8 @@ import { existsSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Provider } from '@widixo/core/shared/bridge'
+import type { ConfirmHost } from '../workshop/approvals'
+import { NativeApprovals } from './native-approvals'
 import { CodexCatalog } from './options'
 import { version } from '../../../package.json'
 
@@ -61,7 +63,7 @@ type Packet = {
   id?: string | number
   method?: string
   params?: any
-  error?: { message: string }
+  error?: { code?: number; message: string }
   result?: any
 }
 const videoConnector = 'connector_openai_video_tool'
@@ -71,8 +73,14 @@ const videoTool = 'video_understanding.video_view'
 export class CodexClient {
   private nextId = 1
   private pending = new Map<number, Pending>()
+  private readonly approvals?: NativeApprovals
+  private readonly reviews = new Map<
+    string | number,
+    { controller: AbortController; threadId: string; turnId?: string }
+  >()
   private process: ChildProcessWithoutNullStreams
   private failure?: Error
+  confirmHost?: ConfirmHost
   onExit = (_error: Error) => {}
   onEvent = (_method: string, _params: any) => {}
   onTool = async (_params: any): Promise<unknown> => {
@@ -82,34 +90,33 @@ export class CodexClient {
   constructor(
     readonly cwd: string,
     research = false,
-    private readonly mode: 'editor' | 'media' = 'editor',
+    private readonly mode: 'editor' | 'media' | 'native' = 'editor',
   ) {
-    const flags = [
-      'shell_tool',
-      'view_image',
-      ...(mode === 'editor' ? ['apps'] : []),
-      'hooks',
-      'image_generation',
-      'code_mode',
-      'computer_use',
-      'browser_use',
-      'plugins',
-      'skill_mcp_dependency_install',
-    ].flatMap((key) => ['--disable', key])
-    this.process = spawn(
-      executable(),
-      [
-        'app-server',
-        '--stdio',
+    const args = ['app-server', '--stdio']
+    if (mode === 'native') this.approvals = new NativeApprovals()
+    else {
+      const flags = [
+        'shell_tool',
+        'view_image',
+        ...(mode === 'editor' ? ['apps'] : []),
+        'hooks',
+        'image_generation',
+        'code_mode',
+        'computer_use',
+        'browser_use',
+        'plugins',
+        'skill_mcp_dependency_install',
+      ].flatMap((key) => ['--disable', key])
+      args.push(
         '-c',
         research ? 'web_search="live"' : 'web_search="disabled"',
         ...(research ? ['-c', 'tools.web_search.allowed_domains=' + JSON.stringify(docs)] : []),
         '-c',
         'agents.enabled=false',
         ...flags,
-      ],
-      { cwd, windowsHide: true },
-    )
+      )
+    }
+    this.process = spawn(executable(), args, { cwd, windowsHide: true })
     this.process.stderr.resume()
     this.process.stdin.on('error', (error) => this.stop(error))
     this.process.once('error', () =>
@@ -129,21 +136,50 @@ export class CodexClient {
   private send(packet: Packet) {
     if (!this.failure) this.process.stdin.write(JSON.stringify(packet) + '\n')
   }
+  private async review(id: string | number, method: string, params: any) {
+    if (!this.approvals) {
+      this.send({ id, error: { code: -32601, message: 'Unsupported request' } })
+      return
+    }
+    const controller = new AbortController()
+    this.reviews.get(id)?.controller.abort()
+    this.reviews.set(id, { controller, threadId: params?.threadId, turnId: params?.turnId })
+    try {
+      const result = await this.approvals.request(method, params, this.confirmHost, controller.signal)
+      if (controller.signal.aborted) return
+      if (result === undefined)
+        this.send({ id, error: { code: -32601, message: 'Unsupported request' } })
+      else this.send({ id, result })
+    } catch {
+      if (!controller.signal.aborted)
+        this.send({ id, error: { code: -32603, message: 'Approval unavailable' } })
+    } finally {
+      if (this.reviews.get(id)?.controller === controller) this.reviews.delete(id)
+    }
+  }
   private receive({ method, id, params, result, error }: Packet) {
+    if (this.failure) return
     if (method && id !== undefined) {
+      if (typeof id !== 'string' && !Number.isSafeInteger(id)) return
       if (method === 'item/tool/call') {
         void this.onTool(params).then(
           (result) => this.send({ id, result }),
           () => this.send({ id, result: { success: false, contentItems: [] } }),
         )
-      } else {
-        // No fallback to shell, filesystem, external apps or approval prompts.
-        this.process.stdin.write(
-          JSON.stringify({ id, error: { code: -32601, message: 'Unsupported request' } }) + '\n',
-        )
+      } else void this.review(id, method, params)
+    } else if (method) {
+      this.approvals?.observe(method, params)
+      if (method === 'serverRequest/resolved') {
+        this.reviews.get(params?.requestId)?.controller.abort()
+      } else if (method === 'thread/closed' || method === 'turn/completed') {
+        for (const review of this.reviews.values()) {
+          if (review.threadId !== params?.threadId) continue
+          if (method === 'thread/closed' || !review.turnId || review.turnId === params?.turn?.id)
+            review.controller.abort()
+        }
       }
-    } else if (method) this.onEvent(method, params)
-    else if (typeof id === 'number') {
+      this.onEvent(method, params)
+    } else if (typeof id === 'number') {
       const handler = this.pending.get(id)
       this.pending.delete(id)
       if (error) handler?.reject(new Error(error.message))
@@ -263,6 +299,8 @@ export class CodexClient {
   stop(error = new Error('Disconnected')) {
     if (this.failure) return
     this.failure = error
+    for (const review of this.reviews.values()) review.controller.abort()
+    this.reviews.clear()
     for (const handler of this.pending.values()) handler.reject(error)
     this.pending.clear()
     this.onExit(error)

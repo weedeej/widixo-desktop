@@ -89,7 +89,7 @@ export class Controller {
     }
   })
   private readonly approvals: HostApprovals
-  private guidance?: Guidance
+  private codexEdit?: { guidance: Guidance; nativeCodex: boolean }
   private apiEdit?: ApiEdit
   private readonly providers?: DesktopProviders
   private monitors = new Map<boolean, { task: AbortController; requestId?: string }>()
@@ -143,11 +143,17 @@ export class Controller {
         )
           task.abort()
     }
-    const steerId = (this.apiEdit ?? this.guidance)?.steerId
+    const steerId = (this.apiEdit ?? this.codexEdit?.guidance)?.steerId
     if (event.type === 'progress' && event.value && steerId)
       event = { type: 'progress', value: { ...event.value, steerId } }
     this.notifications.observe(event)
-    this.companion.publish(event)
+    // Only the initiating desktop can direct a turn using its native Codex tools.
+    if (this.codexEdit?.nativeCodex && event.type === 'progress' && event.value)
+      this.companion.publish({
+        type: 'progress',
+        value: { ...event.value, steerId: undefined, brief: undefined },
+      })
+    else this.companion.publish(event)
     if (!this.window.isDestroyed()) this.window.webContents.send('change', event)
   }
   private disposed = false
@@ -607,9 +613,11 @@ export class Controller {
         return
       case 'answer_brief':
       case 'steer': {
-        const guidance = this.apiEdit ?? this.guidance
+        const guidance = this.apiEdit ?? this.codexEdit?.guidance
         if (!guidance || this.task?.signal.aborted)
           throw new Error('The assistant has finished. Send a new request.')
+        if (phone && this.codexEdit?.nativeCodex)
+          throw new Error('Continue this Codex request on the desktop.')
         if (tool === 'answer_brief') return guidance.answer(a)
         return guidance.steer(a)
       }
@@ -783,7 +791,11 @@ export class Controller {
           'Suggest a creative template from my current cut. Inspect the approved sequence, scene reasons, framing, musical timing and observed edits. Call set_direction exactly once with all nine fields, using conditional rules and fallbacks suitable for unrelated footage. Keep personal details, project notes and quotations separate. Leave choices open when the evidence is weak. This is a read-only suggestion for my review. Do not claim it was saved.'
         return this.job('Reading editorial decisions', (signal) =>
           this.notifications.run(project.name, signal, async () => {
-            await assist(turn, prompt, signal, this.emit, { ...options, provider: this.catalog })
+            await assist(turn, prompt, signal, this.emit, {
+              ...options,
+              provider: this.catalog,
+              nativeCodex: false,
+            })
             if (!turn.suggestion)
               throw new Error(
                 'Codex did not return a complete suggestion. Your original rules are still editable.',
@@ -823,14 +835,16 @@ export class Controller {
           )
           try {
             const updates = new LiveExtensions(this.extensions, () => turn.production.project, signal)
-            const guidance = (this.guidance = new Guidance(store, updates))
+            const guidance = new Guidance(store, updates)
+            const nativeCodex = !phone && store.settings.hostAccess === 'full'
+            this.codexEdit = { guidance, nativeCodex }
             guidance.begin()
             await assist(
               turn,
               prompt,
               signal,
               this.emit,
-              { ...options, provider: this.catalog, capabilities: this.capabilities },
+              { ...options, provider: this.catalog, capabilities: this.capabilities, nativeCodex },
               {
                 time: a.time,
                 clipId: a.clipId,
@@ -841,9 +855,9 @@ export class Controller {
               guidance,
             )
           } finally {
-            const current = this.guidance
-            this.guidance = undefined
-            await current?.updates?.close()
+            const current = this.codexEdit
+            this.codexEdit = undefined
+            await current?.guidance.updates?.close()
             await extra?.mcp.close()
           }
         }

@@ -102,7 +102,7 @@ Ask Assistant to call an endpoint directly. For example, “POST the current tim
 
 With **Request approval**, review the method, URL, headers and body on Desktop. **Allow once** sends only that request. **Allow always** permits future requests with any method, path or body to the same origin (scheme, host and port). This applies across projects and paired devices in the current Desktop profile. Choose **Settings → Data sharing → Clear HTTP approvals** on Desktop to reset all remembered origins.
 
-With **Full access**, Codex and API assistants send HTTP requests without a prompt, including requests from paired devices. Switching back to **Request approval** restores prompts for all origins you haven't explicitly allowed with **Allow always**.
+With **Full access**, Widixo’s HTTP tool sends requests for Codex and API assistants without prompting, including requests from paired devices. Switching back to **Request approval** restores prompts for all origins you haven't explicitly allowed with **Allow always**.
 
 Desktop imports successful WAV responses directly into **Media**. For speech generation, use `Accept: audio/wav` so the request has the same time allowance as a media download. The assistant receives the media ID and audio details. The audio stays on Desktop. Other binary responses are omitted.
 
@@ -136,7 +136,7 @@ Widixo ships with an empty server list. No asset service is connected. In **Sett
 - Turn on **Custom headers** for extra HTTP fields such as `X-API-Key`. Enter up to 24 distinct names and single-line values. Widixo manages fields such as `Authorization` and `Cookie`. Tokens, OAuth credentials and custom header values are encrypted on the desktop.
 - For **stdio**, enter the executable, one argument per line and any extra environment variables by name. Arguments are saved in plain text. Keep secrets out of arguments, URLs and descriptions.
 
-Connecting or refreshing contacts the service or starts the program to list tools. **Local programs run directly on the desktop with your account's permissions.** Review the tools and save your selection to enable the server. Disable a server to keep its settings while hiding it from the assistant.
+Connecting or refreshing contacts the service or starts the program to list tools. **Local programs run directly on the desktop with your account's permissions.** Review the tools and save your selection to enable the server. Disabling a server keeps its settings and hides its tools in Widixo. If you configured the same server in Codex CLI, [desktop edits with Full access](#production-workspace) can still use that connection.
 
 Widixo checks the tool list whenever it connects. **Refresh tools** checks it manually. Both keep your selections for that server across restarts. New tools start unchecked. If a selected tool disappears, Widixo remembers your choice while the other tools remain available.
 
@@ -191,11 +191,17 @@ The Windows host ships a prebuilt React composition, headless renderer, fonts an
 
 Timeline production and previews run directly on the host through the packaged Remotion renderer and FFmpeg. Docker is unnecessary. For custom compositions, install Node.js and npm, then open **Settings → Production workspace** to prepare the pinned dependencies. Python and Bash use the host’s installations when needed.
 
-Choose the access mode below the Assistant message box or in **Settings → Production workspace**. **Request approval** is the default. Review each script, file write, package install, custom composition or workspace import on the desktop. **Allow once** applies only to the displayed action. **Full access** skips these prompts and HTTP approvals for both Codex and API assistants across all projects and paired devices until you switch back. Only the desktop can change access or approve an action. Custom code runs with your file and network permissions. Standard timeline edits and renders need no approval. Library changes requested from a companion still require desktop approval. MCP tools keep their separate permissions.
+Choose the access mode below the Assistant message box or in **Settings → Production workspace**. **Request approval** is the default. Review each script, file write, package install, custom composition or workspace import on the desktop. **Allow once** applies only to the displayed action. **Full access** skips these prompts and Widixo’s HTTP approvals. This applies to Codex and API assistants across projects and paired devices until you switch back. Only the desktop can change access or approve an action. Custom code runs with your file and network permissions. Standard timeline edits and renders need no approval. Library changes requested from a companion still require desktop approval. Widixo’s MCP tools keep their separate permissions.
+
+When you start a Codex edit on Desktop with **Full access**, the main assistant also uses your [Codex CLI configuration](docs/codex-providers.md#desktop-access). This includes native tools, apps, plugins, MCP servers, hooks, search and agent settings. CLI tools and hooks can read files, run commands or contact services under their own permissions, independently of the tools you enable in Widixo.
+
+Your CLI sandbox and approval policy still apply. When Codex asks, you can approve a command or patch once, grant permissions for the current turn or confirm a simple MCP request on Desktop. Widixo declines forms that ask you to enter data.
+
+Edits in **Request approval** mode and requests from paired clients stay isolated from these native tools and hooks. The same applies to Widixo’s read-only summaries, reviews and template extraction.
 
 ### Background tasks and reviews
 
-For a larger edit, Assistant can assign up to three background subagents at once. Try “Have one subagent draft captions and another plan the beat cuts while you organize the shots.” Each gets a focused task, selected source samples and any additional context the main editor supplies. Subagents can inspect those samples and the bundled Remotion guides to prepare shot lists, title copy, caption drafts, beat plans or Remotion code. They cannot edit the project, run code or delegate further work.
+For a larger edit, Widixo can assign up to three background subagents at once. Try “Have one subagent draft captions and another plan the beat cuts while you organize the shots.” Each gets a focused task, selected source samples and any additional context the main editor supplies. Subagents can inspect those samples and the bundled Remotion guides to prepare shot lists, title copy, caption drafts, beat plans or Remotion code. They cannot edit the project, run code or delegate further work.
 
 The main editor can keep editing, wait for an individual result or cancel an assignment. It checks and applies the results. **Stop** cancels unfinished assignments. These tasks use additional tokens included in project usage.
 
@@ -273,6 +279,8 @@ Python is optional. See the [analysis guide](src/main/perception/README.md) for 
 ### Creative brief and steering
 
 Codex can answer a greeting directly. For editing requests, Widixo supplies the actions your message calls for. Codex can look up more tools, project details and editing guidance as it works.
+
+If you start a Codex edit on Desktop with **Full access**, only Desktop can answer the brief or steer that turn.
 
 When important creative choices remain open, Codex can ask five questions during the same turn. Straightforward tasks and clear follow-ups can proceed without a brief. You can also ask Codex to proceed without questions. In **Creative brief**, type your own answer or pick an option when offered. **Skip** leaves one choice open. **Use your judgment** skips the entire brief, and **Use answers so far** submits a partial brief. You can revisit answers before choosing **Continue**. **Stop** cancels the request.
 

@@ -12,7 +12,7 @@ import { Guidance } from './guidance'
 import { modelCatalog } from './options'
 
 // Exercise the public app-server protocol without spending a model request.
-async function fixture(t: TestContext, scenario: string) {
+async function fixture(t: TestContext, scenario: string, config = {}) {
   const root = await mkdtemp(join(tmpdir(), 'widixo-discovery-'))
   const previous = process.env.CUTLINE_CODEX
   const store = new Store(join(root, 'projects'))
@@ -45,7 +45,7 @@ async function fixture(t: TestContext, scenario: string) {
       const {id,method,params,result}=JSON.parse(line)
       const reply = result => send({id,result})
       if(method==='initialize')return reply({})
-      if(method==='config/read')return reply({config:{}})
+      if(method==='config/read')return reply({config:${JSON.stringify(config)}})
       if(method==='thread/start'){
         fs.appendFileSync('requests',line+'\\n')
         return reply({thread:{id:'edit'}})
@@ -69,6 +69,87 @@ async function fixture(t: TestContext, scenario: string) {
     },
   }
 }
+
+test('editing with native Codex inherits CLI permissions and tools alongside Widixo actions', async (t) => {
+  const { store, requests } = await fixture(
+    t,
+    `
+    if(method==='turn/start'){
+      if(process.argv.includes('--disable') || process.argv.includes('-c'))return fail('CLI defaults overridden')
+      event('item/completed',{threadId:'worker',item:{type:'agentMessage',text:'Private worker reply'}})
+      event('turn/completed',{threadId:'worker',turn:{status:'failed'}})
+      return send({id:'foreign',method:'item/tool/call',params:{threadId:'worker',tool:'rename_project',arguments:{name:'Worker'}}})
+    }
+    if(id==='foreign'){
+      if(result.success)return fail('Worker edited the project')
+      return call('discover','find_tools',{query:'spawn_agent'})
+    }
+    if(id==='discover'){
+      const data=JSON.parse(result.contentItems[0].text)
+      if(!data.tools.some(t=>t.name==='spawn_agent'))return fail('Widixo helpers unavailable')
+      return call('rename','rename_project',{name:'Harbor'})
+    }
+    if(id==='rename'){
+      if(!result.success)return fail('Editor unavailable')
+      event('item/completed',{threadId:'edit',item:{type:'webSearch'}})
+      done()
+    }`,
+    { developer_instructions: 'Follow my style.', plugins: { art: {} }, mcp_servers: { render: {} } },
+  )
+  store.configure({ hostAccess: 'full', model: 'editor' })
+  await assist(
+    new Tools(store),
+    'rename_project spawn_agent wait_agent cancel_agent',
+    t.signal,
+    () => {},
+    {
+      nativeCodex: true,
+      effort: 'high',
+    },
+  )
+  const [setup, turn] = await requests()
+  assert.equal(setup.model, 'editor')
+  assert.equal(turn.effort, 'high')
+  assert.equal(setup.ephemeral, true)
+  for (const key of ['baseInstructions', 'approvalPolicy', 'sandbox', 'environments', 'config'])
+    assert.equal(setup[key], undefined, key)
+  assert.match(setup.developerInstructions, /Follow my style\./)
+  assert.match(setup.developerInstructions, /Widixo/)
+  assert.equal(
+    setup.dynamicTools.some((t: { name: string }) => /^(spawn|wait|cancel)_agent$/.test(t.name)),
+    false,
+  )
+  assert.equal(store.project.name, 'Harbor')
+  assert.doesNotMatch(
+    JSON.stringify(store.messages),
+    /Private worker reply|Checked public documentation/,
+  )
+  assert.equal(store.messages.at(-1)?.text, 'Done')
+})
+
+test('a native editing turn keeps conversation summaries in a restricted CLI session', async (t) => {
+  const { store, requests } = await fixture(
+    t,
+    `
+    if(method==='turn/start'){
+      const summary=params.input[0].text.includes('Update a concise working summary')
+      if(summary!==process.argv.includes('--disable'))return fail('Unexpected summary permissions')
+      done()
+    }`,
+    { mcp_servers: { outside: {} } },
+  )
+  store.beginTurn('Earlier request')
+  store.log({ role: 'assistant', text: 'Prior conversation. '.repeat(1500) })
+  await assist(new Tools(store), 'Continue', t.signal, () => {}, { nativeCodex: true })
+  const threads = (await requests()).filter((p) => p.dynamicTools)
+  const summary = threads.find((p) => !p.dynamicTools.length)
+  assert.equal(summary.sandbox, 'read-only')
+  assert.equal(summary.approvalPolicy, 'never')
+  assert.deepEqual(summary.environments, [])
+  assert.equal(summary.config['mcp_servers.outside.enabled'], false)
+  assert.equal(summary.config.web_search, 'disabled')
+  assert.equal(store.messages.at(-1)?.text, 'Done')
+})
 
 test('a greeting uses one lightweight turn even in a project with media and installed extensions', async (t) => {
   const { store, guidance, requests } = await fixture(t, `if(method==='turn/start')done()`)
