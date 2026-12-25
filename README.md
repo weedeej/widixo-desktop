@@ -26,7 +26,11 @@ Within each edition, Setup and Portable share projects, preferences and verified
 
 For the separate Companion kit, extract everything into a writable folder and open the top-level `Widixo.exe` in the host folder. Keep its `versions` directory in place. The kit's update manifests carry Widixo's signature.
 
-Manual editing, local analysis, instrumental music, saving creative templates and export work without a Codex account. For assistant edits in either edition, install Codex CLI (`npm install -g @openai/codex`) and link it in Settings. Widixo uses your existing CLI login or starts its browser sign-in. Standard also supports saved API providers after Widixo sign-in. Set `CUTLINE_CODEX` to the absolute path of a native Codex executable for a custom installation. The [app-server interface](https://developers.openai.com/codex/app-server/) uses experimental dynamic tools.
+Manual editing, local analysis, instrumental music, saving creative templates and export work without a Codex account. To use Codex CLI in either edition, install it with `npm install -g @openai/codex`. Open **Settings > Model & account** in Standard or **Settings > Codex CLI** in Local. Choose **Link** beside **Codex CLI**, or **Use** if a saved API provider is active.
+
+Widixo uses your CLI login or offers browser sign-in. If the CLI reports that your [custom provider](docs/codex-providers.md) works without OpenAI sign-in, Widixo uses it directly. A connected status confirms that Widixo can communicate with the CLI. The provider checks its own credentials when you send a request.
+
+Standard also supports saved API providers after Widixo sign-in. Set `CUTLINE_CODEX` to the absolute path of a native Codex executable for a custom installation. The [app-server interface](https://developers.openai.com/codex/app-server/) uses experimental dynamic tools.
 
 ## Feedback
 
@@ -42,7 +46,7 @@ Standard uses `https://widixo.weedeej.dev` for [Widixo Web](https://widixo.weede
 
 If you previously signed in at `widixo.a2aletheia.com`, sign in again with the same account on the new domain. Desktop reuses your local media links and pending edits. Saved sessions stay tied to the domain that issued them.
 
-**Settings > Assistant** lists Codex CLI and your saved OpenAI, OpenRouter and custom OpenAI-compatible connections. Choose **Add provider** to test and save another key, or **Use** to change the active provider on this desktop. Your Codex login and model preferences stay available. Account provider keys and headers go directly to the Web vault. Only a connection ID is saved on this device. Removing a connection removes it across the account. Sign out and back in to approve provider access if you previously granted only project access.
+**Settings > Model & account** lists Codex CLI and your saved OpenAI, OpenRouter and custom OpenAI-compatible connections. Choose **Add provider** to test and save another key, or **Use** to change the active provider on this desktop. Your Codex login and model preferences stay available. Account provider keys and headers go directly to the Web vault. Only a connection ID is saved on this device. Removing a connection removes it across the account. Sign out and back in to approve provider access if you previously granted only project access.
 
 API edits use the Web broker, which tries Responses first and falls back to Chat Completions when Responses is unavailable. Tests and editing can incur provider charges. Each connection has separate video and audio analysis permissions shared with Web. Desktop decodes samples and executes edits locally. On supported connections, a separate opt-in for the default model allows the broker to send entire original files to the provider, including metadata and embedded audio. Changing the default model clears this permission. Original videos require both video and audio analysis. With audio analysis alone, only WAV and MP3 originals are eligible. The paired Android and web companions use the desktop selection.
 
@@ -227,7 +231,7 @@ Use the Companion kit to open Widixo in a browser on another computer, tablet or
 1. In **Settings → Companion devices** on Windows, choose the adapter on your trusted private network. Click **Start host**, then **Start web app**. The browser uses HTTPS on port 49462. The Android app keeps its own connection on port 49461. Keep both ports off the public internet. The loopback address works on this computer only.
 2. For the local web address, choose **Save certificate** and transfer the public `.cer` file privately to the device. Open **How to trust it**. Check the SHA-256 fingerprint against the desktop before trusting it. A trusted root affects the device's security. If you cannot verify the file, or if a browser warning remains, stop and check the address and certificate. For a configured proxy, follow [External hosts](#external-hosts).
 3. Scan the QR code or open the full web address. The QR code contains only the address. Choose **Install Widixo** for [browser-specific installation options](https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Guides/Making_PWAs_installable) or continue in the browser. If installing, open the installed app before pairing. A browser tab and an installed app can have separate sessions.
-4. Enter a device name and choose **Connect**. Match the full code on both screens and approve it within 90 seconds on the desktop. **Allow once** lasts for this session. **Trust and connect** lets this browser return while the host is running. Only approve a device you trust with your media, edits and linked Codex account.
+4. Enter a device name and choose **Connect**. Match the full code on both screens and approve it within 90 seconds on the desktop. **Allow once** lasts for this session. **Trust and connect** lets this browser return while the host is running. Only approve a device you trust with your media, edits and selected assistant provider.
 5. Use **Library → Import** to copy media to the host. Use **Export → Save to device → Download** for a finished file. The browser loads the current editor from the host when you reopen it. Only the offline notice and its icon are stored by the service worker. Editing needs a connection.
 
 The web editor keeps the page steady during pinches, double taps and typing. Use **Zoom in**, **Zoom out** and **Fit timeline** to change the timeline scale. Browser keyboard zoom shortcuts still work. After a desktop update, reopen the web app or reload its tab.
@@ -312,7 +316,7 @@ The duration starts at the length of the cut if it fits within 2 to 300 seconds.
 
 The assistant can do this too. Try “Compose an upbeat electronic instrumental at 120 BPM for this cut. Add it under the footage, keep the dialogue clear and check the beat sync.” To audition alternatives, ask for tracks in Media without changing the edit.
 
-The host synthesizes electronic, lo-fi, cinematic and funk instrumentals locally. It writes a 48 kHz stereo WAV under `projects/generated` and saves the exact beat grid for snapping. A track can run from 60 to 180 BPM. There are no vocals. Manual composition needs no account, Python installation, model download or music service. The linked Codex account is used when you ask the assistant. Keep the generated WAV files with your project backups.
+The host synthesizes electronic, lo-fi, cinematic and funk instrumentals locally. It writes a 48 kHz stereo WAV under `projects/generated` and saves the exact beat grid for snapping. A track can run from 60 to 180 BPM. There are no vocals. Manual composition needs no account, Python installation, model download or music service. Assistant requests use the selected provider. Keep the generated WAV files with your project backups.
 
 ## Try an edit
 

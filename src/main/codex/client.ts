@@ -182,18 +182,22 @@ export class CodexClient {
     this.send({ method: 'initialized' })
   }
   async info(catalog = new CodexCatalog()): Promise<Provider> {
-    const { account } = await this.request('account/read', { refreshToken: false })
-    if (!account) return { connected: false, label: 'Sign in to Codex', models: [] }
+    const auth = await this.request('account/read', { refreshToken: false })
+    // Independently authenticated providers can use Codex without a ChatGPT account.
+    // Older CLIs omit this flag, so only an explicit false opts out of sign-in.
+    const independent = auth.requiresOpenaiAuth === false
+    const account = independent ? null : auth.account
+    if (!independent && !account) return { connected: false, label: 'Sign in to Codex', models: [] }
     const [models, limits, settings, videoPlugin] = await Promise.all([
       this.request('model/list', { limit: 100 }, 8000).catch(() => null),
-      this.request('account/rateLimits/read', {}, 8000).catch(() => null),
+      account ? this.request('account/rateLimits/read', {}, 8000).catch(() => null) : null,
       this.request('config/read', {}, 8000).catch(() => null),
       this.videoAvailable(),
     ])
     const windows = [limits?.rateLimits?.primary, limits?.rateLimits?.secondary].filter(Boolean)
     return {
       connected: true,
-      label: account.planType ? 'ChatGPT ' + account.planType : 'Codex CLI',
+      label: account?.planType ? 'ChatGPT ' + account.planType : 'Codex CLI',
       ...catalog.update(account, models?.data ?? [], settings?.config, videoPlugin),
       limits: windows.map((w) => ({
         percent: w.usedPercent,
