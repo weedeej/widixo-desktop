@@ -18,7 +18,7 @@ For a completed product change, deliver a verified build unless the user narrows
 
 After every build, keep only the latest verified local artifacts for each target, edition and format. Remove older downloads, `release/Widixo-Host-<version>/` folders, kits and update notes only after verifying their replacements. Preserve the stable installation in `release/Widixo-Desktop/` and all its rollback versions. Keep current aliases and update feeds, files in use, user data, signing keys and published releases intact.
 
-1. Coordinate with ../widixo-companion. Choose the next unused patch version by default, matching both package versions and lockfiles. Keep `cutline.androidVersionCode` and `cutline.bridge` aligned in both manifests. Increment the Android code for native shell or bridge changes. Increment the bridge for incompatible native API changes and ship a new native build with it.
+1. Coordinate with ../widixo-companion. Choose the next unused patch version by default, matching both package versions and lockfiles. Keep `cutline.androidVersionCode` and `cutline.bridge` aligned in both manifests. Increase the Android code for every new published APK. Increment the bridge for incompatible native API changes and ship a new native build with it.
 2. Refresh changed sibling packages with `npm ci` in their consumers, companion before desktop. For releases, check the existing update signing key before packaging and the Android keystore before building the Companion kit. Preserve both identities across upgrades.
 3. For every approved Desktop release, run `npm run downloads` from this repository to build all four files in `release/`. Keep this command usable with just the Desktop and Core checkouts. See [Develop](README.md#develop) for prerequisites.
    - `Widixo-Standard-Setup-<version>.exe`
@@ -30,13 +30,15 @@ After every build, keep only the latest verified local artifacts for each target
 
 4. Separately, run `npm run companion` here once. It builds the Android client, PWA and Standard Windows host, signs the update manifests and updates the local feed. For iterative builds use `npm run build`. Use `npm run package` for the unpacked Standard Windows app.
 5. Create `release/Widixo-Companion-Kit-<version>.zip` containing the entire `release/Widixo-Host-<version>/` directory and the matching `../widixo-companion/release/Widixo-Companion-<version>.apk` at the ZIP root. Keep the launcher, versions directory, update manifests and hidden release files intact.
-6. Check the manifest signatures and file hashes, APK certificate continuity, bundled APK hash and ZIP layout. Verify the versioned launcher and changed behavior with an isolated profile. Distinguish signed update manifests from Windows Authenticode signing. The stable desktop installation may still run a previous version.
+6. Run `node scripts/companion-release.mjs` after creating the ZIP. Check the manifest signatures, file hashes, bundled APK hash and ZIP layout. Match the APK certificate to the dedicated [Companion release fingerprint](https://github.com/weedeej/widixo-companion#updates). Debug keys are for development only. Verify the versioned launcher and changed behavior with an isolated profile. Distinguish signed update manifests from Windows Authenticode signing. The stable desktop installation may still run a previous version.
 
 Review and commit task changes separately in each affected repo. Push to the configured branches, verify the remote commits and check working trees for leftover changes. Preserve unrelated edits and repository visibility. Report any unfinished checks. Include absolute links to the four verified Windows downloads, the new versioned launcher, APK and Companion kit ZIP.
 
 For every approved Desktop release, unless the user narrows the scope, attach the Standard and Local Setup EXEs and Portable ZIPs to the matching `widixo-desktop` GitHub Release for the verified commit. Compare each uploaded file’s name, size and SHA-256 digest with its local build and link all four downloads. Preserve the repository’s public visibility.
 
 Include the generated `Widixo-Standard-Setup.exe` in the same release for the README badge. Verify it matches the versioned Standard installer. Append the exact signed comment from `release/Widixo-GitHub-Update-<version>.md` once to the release notes. Keep the Markdown file local. Verify that the updater can read the published notes and the badge downloads the latest Standard installer.
+
+For each approved Desktop or Companion release, unless the user narrows the scope, publish the matching public `widixo-companion` release at its verified commit. Attach `Widixo-Companion-<version>.apk`, `Widixo-Companion-Kit-<version>.zip` and the signed `release/Widixo-Host-<version>/versions/<version>/resources/app/dist/companion-update.json`. Append the exact signed comment from `release/Widixo-Companion-Update-<version>.md` once to the Companion notes. Verify all asset names, sizes and SHA-256 digests and link the APK and kit. Mark the verified releases as latest stable. Check unauthenticated discovery from older compatible builds that skip an intervening version.
 
 ## Testing
 

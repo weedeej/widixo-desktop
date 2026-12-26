@@ -94,8 +94,8 @@ export class DesktopUpdates {
     const bytes = manifest.files.reduce((n, f) => (known.has(f.sha256) ? n : n + f.size), 0)
     return { ...base, state: 'available', latest: manifest.version, bytes }
   }
-  async stage(requested: string, signal: AbortSignal, progress: (n: number) => void) {
-    const { manifest, dir, bytes } = await source(await this.folder(), this.key)
+  async stage(requested: string, signal: AbortSignal, progress: (n: number) => void, folder?: string) {
+    const { manifest, dir, bytes } = await source(folder ?? (await this.folder()), this.key)
     if (manifest.version !== requested || !newer(manifest.version, this.version))
       throw new Error('The available version changed. Check for updates again.')
     const versions = join(this.home, 'versions')

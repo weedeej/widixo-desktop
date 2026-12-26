@@ -38,13 +38,15 @@ export function signedBody(text: string, key: KeyObject): unknown {
     throw new Error('This update was not signed with the Widixo release key.')
   return JSON.parse(buffer.toString('utf8'))
 }
+const releaseFiles = z.array(
+  z.strictObject({ name: z.string(), sha256: digest, size: length.positive() }),
+)
 export const githubManifest = z.strictObject({
   schema: z.literal(1),
   version,
-  files: z
-    .array(z.strictObject({ name: z.string(), sha256: digest, size: length.positive() }))
-    .length(4),
+  files: releaseFiles.length(4),
 })
+export const kitManifest = githubManifest.extend({ files: releaseFiles.length(1) })
 const safe = file.refine(
   ({ path }) =>
     path

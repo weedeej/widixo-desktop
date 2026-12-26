@@ -1,6 +1,6 @@
 {
   "name": "@widixo/desktop",
-  "version": "0.11.6",
+  "version": "0.11.7",
   "description": "Widixo native video editor and companion host",
   "private": true,
   "license": "MIT",
@@ -14,7 +14,7 @@
   "productName": "Widixo",
   "cutline": {
     "bridge": 1,
-    "androidVersionCode": 14
+    "androidVersionCode": 15
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

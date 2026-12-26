@@ -7,6 +7,7 @@ import { basename, dirname, join } from 'node:path'
 import type { UpdateStatus } from '@widixo/core/shared/updates'
 import { confirmStartup, DesktopUpdates, installRoot, launcherPath } from './desktop'
 import { GitHubUnavailable, GitHubUpdates } from './github'
+import { CompanionHostUpdates } from './host'
 import { readKey } from './manifests'
 
 // Setup and Portable share a payload. Only Setup installs its uninstaller
@@ -30,7 +31,7 @@ export class UpdateService {
     app?.isPackaged && process.platform === 'win32' && !this.home
       ? standalonePackage(process.execPath, this.local)
       : undefined
-  private desktop?: Promise<DesktopUpdates>
+  private desktop?: Promise<DesktopUpdates | CompanionHostUpdates>
   private github?: Promise<GitHubUpdates>
   private githubRelease() {
     const target = this.standalone
@@ -44,7 +45,10 @@ export class UpdateService {
     const home = this.home
     if (!home) throw new Error('Open Widixo through its desktop launcher to update.')
     return (this.desktop ??= readKey(join(__dirname, 'web-key.der')).then(
-      (key) => new DesktopUpdates(home, this.version, key),
+      (key) =>
+        app?.isPackaged
+          ? new CompanionHostUpdates(home, this.version, key)
+          : new DesktopUpdates(home, this.version, key),
     ))
   }
   async ready() {
@@ -77,9 +81,12 @@ export class UpdateService {
         title: 'Choose the folder containing cutline-update.json',
         properties: ['openDirectory'],
       })
-      if (!result.canceled && result.filePaths[0]) await release.choose(result.filePaths[0])
+      if (!result.canceled && result.filePaths[0]) {
+        const status = await release.choose(result.filePaths[0])
+        if (status) return status
+      }
     }
-    return release.check()
+    return release.check(manual)
   }
   async apply(
     version: string,

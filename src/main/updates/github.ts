@@ -3,16 +3,16 @@ import { open, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { verified } from '../dependencies/verification'
-import { githubManifest, maxManifestBytes, newer, signedBody } from './manifests'
+import { githubManifest, kitManifest, maxManifestBytes, newer, signedBody } from './manifests'
 
-const repo = 'weedeej/widixo-desktop'
-const latest = 'https://api.github.com/repos/' + repo + '/releases/latest'
+const desktopRepo = 'weedeej/widixo-desktop'
+export const companionRepo = 'weedeej/widixo-companion'
 const invalid = 'This update could not be verified.'
 const offline = 'Could not check GitHub for updates.'
 const failed = 'Could not download the Widixo update.'
 export class GitHubUnavailable extends Error {}
 type Edition = 'Standard' | 'Local'
-type Kind = 'Setup' | 'Portable'
+type Kind = 'Setup' | 'Portable' | 'Kit'
 type Request = (url: string, options: RequestInit) => Promise<Response>
 type Update = { version: string; url: string; name: string; sha256: string; size: number }
 
@@ -35,6 +35,7 @@ const published = z.object({
 })
 
 function fileName(edition: Edition, kind: Kind, version: string) {
+  if (kind === 'Kit') return 'Widixo-Companion-Kit-' + version + '.zip'
   return ['Widixo', edition, kind, version].join('-') + (kind === 'Setup' ? '.exe' : '.zip')
 }
 
@@ -47,8 +48,12 @@ function candidate(data: unknown, current: string, edition: Edition, kind: Kind,
   // fetches an asset or increments the public download count.
   const parts = body.split('<!-- widixo-update:')
   if (parts.length !== 2 || !parts[1].includes('-->')) throw new Error(invalid)
-  const signed = githubManifest.parse(signedBody(parts[1].split('-->')[0], key))
+  const repo = kind === 'Kit' ? companionRepo : desktopRepo
+  const schema = kind === 'Kit' ? kitManifest : githubManifest
+  const signed = schema.parse(signedBody(parts[1].split('-->')[0], key))
   if (signed.version !== version) throw new Error(invalid)
+  const name = fileName(edition, kind, version)
+  if (kind === 'Kit' && signed.files[0].name !== name) throw new Error(invalid)
   const files = new Map<string, Update>()
   for (const item of signed.files) {
     const url = 'https://github.com/' + repo + '/releases/download/' + tag + '/' + item.name
@@ -64,10 +69,12 @@ function candidate(data: unknown, current: string, edition: Edition, kind: Kind,
       throw new Error(invalid)
     files.set(item.name, { ...item, version, url })
   }
-  for (const e of ['Standard', 'Local'] as const)
-    for (const k of ['Setup', 'Portable'] as const)
-      if (!files.has(fileName(e, k, version))) throw new Error(invalid)
-  return files.get(fileName(edition, kind, version))!
+  if (kind !== 'Kit') {
+    for (const e of ['Standard', 'Local'] as const)
+      for (const k of ['Setup', 'Portable'] as const)
+        if (!files.has(fileName(e, k, version))) throw new Error(invalid)
+  }
+  return files.get(name)!
 }
 
 async function read(
@@ -112,7 +119,8 @@ export class GitHubUpdates {
     let response: Response
     try {
       signal.throwIfAborted()
-      response = await this.request(latest, {
+      const repo = this.kind === 'Kit' ? companionRepo : desktopRepo
+      response = await this.request('https://api.github.com/repos/' + repo + '/releases/latest', {
         signal,
         redirect: 'error',
         credentials: 'omit',
