@@ -493,6 +493,10 @@ export class Controller {
             z.boolean().parse(a.accept),
             z.boolean().optional().parse(a.always),
           )
+        case 'list_http_approvals':
+          return this.approvals.listHttpApprovals()
+        case 'revoke_http_approval':
+          return this.approvals.revokeHttpApproval(z.hash('sha256').parse(a.key))
         case 'clear_http_approvals':
           return this.approvals.clearHttpApprovals()
         case 'host_access': {

@@ -1030,15 +1030,26 @@ test('a paired assistant follows desktop access settings when sending an HTTP re
     assert.equal(received.length, 1)
     await controller.command('answer_host_approval', { id, accept: true, always: true })
   })
+  const sites = await controller.command('list_http_approvals', {})
+  assert.ok(Array.isArray(sites))
+  assert.deepEqual(sites, [{ key: sites[0].key, origin: new URL(args.url).origin }])
+  assert.equal((await command('list_http_approvals')).status, 403)
+  assert.equal((await command('revoke_http_approval', { key: sites[0].key })).status, 403)
   assert.equal((await command('clear_http_approvals')).status, 403)
   args.url += '/next'
   args.body = 'another-payload'
   assert.equal((await review.withoutApproval(post())).status, 200)
   assert.deepEqual(received.slice(1), ['POST /hook second-payload', 'POST /hook/next another-payload'])
-  await controller.command('clear_http_approvals', {})
+  assert.deepEqual(await controller.command('revoke_http_approval', { key: sites[0].key }), [])
   await review.review(post(), () => false)
   assert.equal(received.length, 3)
   assert.equal((await command('state')).value().messages.at(-1).text, 'Declined.')
+  await review.review(post(), async ({ id }) => {
+    await controller.command('answer_host_approval', { id, accept: true, always: true })
+  })
+  await controller.command('clear_http_approvals', {})
+  await review.review(post(), () => false)
+  assert.equal(received.length, 4)
 })
 
 test('the desktop controls limits for paired API edits and shares live usage', async (t) => {
