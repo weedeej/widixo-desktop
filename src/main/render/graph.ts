@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 import { audibleTracks, visibleTitles, visualSegments } from '@widixo/core/shared/edit'
 import { epsilon, segments } from '@widixo/core/shared/edit/timing'
-import { durationOf, type Clip, type Project } from '@widixo/core/shared/model'
+import { durationOf, titleLayout, type Clip, type Project } from '@widixo/core/shared/model'
 import { decimal, tempo, titleFilter, visualFilters, type Canvas } from './filters'
 
 export interface RenderRange {
@@ -228,11 +228,20 @@ export function buildGraph(project: Project, range: RenderRange) {
   let visual = graph.filter(graph.concatenate(video, true), `settb=1/${fps},setpts=N`)
   // Production titles and transitions are composed over all visual layers.
   for (const clip of project.timeline.renderer === 'production' ? [] : titles) {
-    const file = `title-${graph.titles.size}.txt`
-    graph.titles.set(file, clip.text ?? '')
+    // Wrap at project resolution so a scaled preview breaks at the same words.
+    const { lines, top, lineHeight, fontSize } = titleLayout(clip, project.timeline)
     const first = frameAt(clip.start)
     const last = frameAt(clip.start + clip.duration)
-    visual = graph.filter(visual, titleFilter(clip, file, canvas, clip.start - start, first, last))
+    for (const [index, line] of lines.entries()) {
+      if (!line.trim()) continue
+      const file = `title-${graph.titles.size}.txt`
+      graph.titles.set(file, line)
+      const center = (top + (index + 0.5) * lineHeight) * canvas.scale
+      visual = graph.filter(
+        visual,
+        titleFilter(clip, file, fontSize * canvas.scale, center, clip.start - start, first, last),
+      )
+    }
   }
   const maps = ['-map', visual]
   if (!frame) {

@@ -35,7 +35,7 @@ function drawFile(file: string, style: CSSProperties) {
   )
 }
 
-function Film({ base, shots, titles, scale }: PictureProps) {
+function Film({ base, shots, titles, scale, canvas }: PictureProps) {
   const frame = useCurrentFrame()
   const { width, height, fps } = useVideoConfig()
   const shot = shots.find((s) => s.from <= frame && s.end > frame)
@@ -78,7 +78,7 @@ function Film({ base, shots, titles, scale }: PictureProps) {
       )}
       {titles.map((title) =>
         title.from <= frame && title.end > frame ? (
-          <Title key={title.id} title={title} scale={scale} opacity={fade(title)} />
+          <Title key={title.id} title={title} canvas={canvas} scale={scale} opacity={fade(title)} />
         ) : null,
       )}
     </AbsoluteFill>
@@ -93,6 +93,7 @@ function Root() {
       defaultProps={{
         width: 1920,
         height: 1080,
+        canvas: { width: 1920, height: 1080 },
         fps: 30,
         scale: 1,
         base: '',

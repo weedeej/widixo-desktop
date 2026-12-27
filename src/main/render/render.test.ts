@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { edit } from '@widixo/core/shared/edit'
 import type { Project } from '@widixo/core/shared/model'
 import { probeMedia } from '../perception'
 import { render } from './index'
@@ -266,4 +267,70 @@ test('one-frame titles appear on the exact preview frame and cancellation preser
     /abort/i,
   )
   assert.deepEqual(await readFile(output), previous)
+})
+
+test('Quick preview and export separate large and multiline titles around a pinned title', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'Widixo title placement '))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const project: Project = {
+    id: 'p',
+    name: 'Titles',
+    media: [],
+    timeline: {
+      width: 1280,
+      height: 722,
+      fps: 8,
+      tracks: [
+        { id: 'title', type: 'title', name: 'Pinned' },
+        { id: 'large', type: 'title', name: 'Large' },
+        { id: 'lines', type: 'title', name: 'Lines' },
+        { id: 'hidden', type: 'title', name: 'Hidden', hidden: true },
+        { id: 'video', type: 'video', name: 'Video' },
+        { id: 'audio', type: 'audio', name: 'Audio' },
+      ],
+      clips: [],
+    },
+  }
+  for (const title of [
+    { trackId: 'hidden', position: 'bottom', text: 'HIDDEN', fontSize: 160 },
+    { trackId: 'title', position: 'top', text: 'PINNED', fontSize: 64 },
+    { trackId: 'large', text: 'LARGE', fontSize: 184 },
+    { trackId: 'lines', text: 'TWO\nLINES', fontSize: 96 },
+  ]) {
+    project.timeline = edit(project, {
+      tool: 'add_title',
+      args: { ...title, start: 0, duration: 0.5 },
+    })
+  }
+
+  async function bands(kind: 'preview' | 'final') {
+    const output = join(dir, kind + '.mp4')
+    await render(project, { kind, output })
+    const pixels = execFileSync('ffmpeg', [
+      '-v',
+      'error',
+      '-i',
+      output,
+      '-frames:v',
+      '1',
+      '-vf',
+      'scale=640:360,format=gray',
+      '-f',
+      'rawvideo',
+      '-',
+    ])
+    const rows = []
+    let lit = false
+    for (let y = 0; y < 360; y++) {
+      const visible = pixels.subarray(y * 640, (y + 1) * 640).some((v) => v > 128)
+      if (visible && !lit) rows.push(y)
+      lit = visible
+    }
+    assert.equal(rows.length, 4, kind + ' should show four distinct lines')
+    assert.ok(rows[0] < 72, 'pinned title stays at the top')
+    return rows
+  }
+  const preview = await bands('preview')
+  const exported = await bands('final')
+  preview.forEach((row, i) => assert.ok(Math.abs(row - exported[i]) <= 2))
 })

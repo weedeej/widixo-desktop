@@ -18,10 +18,11 @@ export type Shot = Timing &
     layers: Layer[]
   }
 export type PictureProps = Pick<Canvas, keyof Canvas> & {
+  canvas: Pick<Canvas, 'width' | 'height'>
   base: string
   frames: number
   shots: Shot[]
-  titles: (Timing & Pick<Clip, 'id' | 'text' | 'color' | 'fontSize' | 'position'>)[]
+  titles: (Timing & Pick<Clip, 'id' | 'text' | 'color' | 'fontSize' | 'position' | 'autoTitle'>)[]
 }
 export interface RenderJob {
   kind: 'frame' | 'preview' | 'final'

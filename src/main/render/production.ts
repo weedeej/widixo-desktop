@@ -81,14 +81,22 @@ async function stagePictures(
   base: string,
   signal?: AbortSignal,
 ) {
-  const input: PictureProps = { ...plan.canvas, frames: plan.frames, base, shots: [], titles: [] }
+  const { width, height } = project.timeline
+  const input: PictureProps = {
+    ...plan.canvas,
+    canvas: { width, height },
+    frames: plan.frames,
+    base,
+    shots: [],
+    titles: [],
+  }
   const sources = new Map(project.media.map((asset) => [asset.id, asset]))
   const frameAt = (t: number) => Math.ceil((t - plan.start) * plan.canvas.fps - epsilon)
   let index = 0
   for (const clip of plan.titles) {
     const from = frameAt(clip.start)
     const end = frameAt(clip.start + clip.duration)
-    const { id, transition, text, fontSize, color, position } = clip
+    const { id, transition, text, fontSize, color, position, autoTitle } = clip
     input.titles.push({
       id,
       from,
@@ -99,6 +107,7 @@ async function stagePictures(
       fontSize,
       color,
       position,
+      autoTitle,
     })
   }
   for (const window of plan.windows) {

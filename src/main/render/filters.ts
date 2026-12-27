@@ -124,15 +124,13 @@ function titleFont(text: string): string {
 export function titleFilter(
   clip: Clip,
   file: string,
-  canvas: Canvas,
+  fontSize: number,
+  center: number,
   start: number,
   first: number,
   end: number,
 ): string {
-  const size = Math.max(1, Math.round((clip.fontSize ?? 64) * canvas.scale))
-  const margin = Math.round(canvas.height * 0.1)
-  const y =
-    clip.position === 'top' ? margin : clip.position === 'bottom' ? `h-text_h-${margin}` : '(h-text_h)/2'
+  const size = Math.max(1, Math.round(fontSize))
   const color = clip.color ?? '#ffffff'
   if (!/^#[0-9a-f]{6}$/i.test(color)) throw new Error('Title color must be #RRGGBB.')
   const alpha = clip.transition
@@ -148,7 +146,7 @@ export function titleFilter(
     'shadowcolor=black@0.65',
     'shadowy=' + shadow,
     'x=(w-text_w)/2',
-    'y=' + y,
+    `y=${decimal(center)}-text_h/2`,
     `alpha='${alpha}'`,
     `enable='gte(n,${first})*lt(n,${end})'`,
   ].join(':')
