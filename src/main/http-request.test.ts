@@ -13,7 +13,7 @@ import { Store } from './store'
 import { dynamicTools, Tools } from './tools'
 import { HostApprovals } from './workshop/approvals'
 
-async function fixture(t: TestContext, status: number | 'disconnect' = 201) {
+async function fixture(t: TestContext, status: number | 'disconnect' | number[] = 201) {
   const root = await mkdtemp(join(tmpdir(), 'widixo HTTP '))
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 4 }))
   const store = new Store(root)
@@ -24,7 +24,10 @@ async function fixture(t: TestContext, status: number | 'disconnect' = 201) {
     for await (const chunk of request) data += chunk
     received.push([request.method, request.url, request.headers['content-type'], data].join(' '))
     if (status === 'disconnect') response.destroy()
-    else response.writeHead(status, { 'Content-Type': 'text/plain' }).end('response-private')
+    else {
+      const code = Array.isArray(status) ? status[received.length - 1] : status
+      response.writeHead(code, { 'Content-Type': 'text/plain' }).end('response-private')
+    }
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   t.after(() => {
@@ -324,6 +327,37 @@ test('a discovered HTTP tool still needs desktop approval and cannot retry a den
   )
   assert.equal(approvals, 1)
   assert.deepEqual(received, [])
+  assert.doesNotMatch(JSON.stringify(store.messages), /private-path|private-body|response-private/)
+})
+
+test('Codex can fix a rejected webhook payload and receive the successful response', async (t) => {
+  const { store, command, received } = await fixture(t, [422, 201])
+  const fixed = { ...command.args, body: '{"text":"private-body"}' }
+  const tools = await codex(
+    t,
+    store,
+    command.args,
+    `
+    if (method === 'turn/start') post('first')
+    if (id === 'first') {
+      const data = JSON.parse(result.contentItems[0].text)
+      if (result.success || data.status !== 422 || !/correct/i.test(data.guidance))
+        return finish('Missing correction guidance.')
+      send({id:'fixed',method:'item/tool/call',params:{tool:'http_request',arguments:${JSON.stringify(fixed)}}})
+    }
+    if (id === 'fixed') {
+      const data = JSON.parse(result.contentItems[0].text)
+      if (!result.success || data.status !== 201 || data.body !== 'response-private')
+        return finish('Missing successful response after correction.')
+      finish()
+    }
+  `,
+  )
+  await assist(tools, 'Send the webhook.', t.signal, () => {}, {})
+  assert.deepEqual(received, [
+    'POST /private-path application/json ' + command.args.body,
+    'POST /private-path application/json ' + fixed.body,
+  ])
   assert.doesNotMatch(JSON.stringify(store.messages), /private-path|private-body|response-private/)
 })
 
