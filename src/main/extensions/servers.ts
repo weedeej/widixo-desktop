@@ -53,27 +53,24 @@ const config = z.strictObject({
     )
     .max(50),
 })
-const headerList = z
-  .array(
-    z.strictObject({
-      name: z
-        .string()
-        .trim()
-        .max(128)
-        .regex(/^[A-Za-z][A-Za-z0-9_-]*$/),
-      value: z
-        .string()
-        .trim()
-        .min(1)
-        .max(8192)
-        .regex(/^[ -~]+$/),
-    }),
-  )
-  .max(24)
+const headerList = z.array(
+  z.strictObject({
+    name: z
+      .string()
+      .trim()
+      .max(128)
+      .regex(/^[A-Za-z][A-Za-z0-9_-]*$/),
+    value: z
+      .string()
+      .trim()
+      .min(1)
+      .max(8192)
+      .regex(/^[ -~]+$/),
+  }),
+)
 function customHeaders(raw: unknown) {
   const result = headerList.safeParse(raw)
-  if (!result.success)
-    throw new Error('Enter a name and a single-line value for each header. Use up to 24 headers.')
+  if (!result.success) throw new Error('Enter a name and a single-line value for each header.')
   const used = new Set<string>()
   for (const { name } of result.data) {
     const key = name.toLowerCase()
@@ -104,12 +101,12 @@ const saved = config.extend({
   secret: z.string().optional(),
   oauth: z.string().optional(),
   headers: z.string().optional(),
-  headerCount: z.number().int().min(0).max(24).optional(),
+  headerCount: z.number().int().min(0).optional(),
   signedOut: z.boolean().optional(),
   tools: z.array(
     permission.extend({ previous: permission.optional(), unavailable: z.boolean().optional() }),
   ),
-  allowed: z.array(z.string()).max(48),
+  allowed: z.array(z.string()),
 })
 type Entry = z.infer<typeof saved>
 function summary({ id, name, description, enabled }: Entry): ServerItem {
@@ -366,7 +363,7 @@ export class ServerLibrary {
     const entry = find(entries, id)
     if (reviewed !== undefined && reviewed !== reviewId(entry))
       throw new Error('This server changed. Review its tools again.')
-    const allowed = [...new Set(z.array(z.string()).max(48).parse(names))]
+    const allowed = [...new Set(z.array(z.string()).parse(names))]
     if (allowed.some((name) => !entry.tools.some((tool) => tool.name === name)))
       throw new Error('Review the available tools again.')
     // Saving an unrelated checkbox must not approve pending changes.

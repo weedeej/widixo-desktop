@@ -43,6 +43,7 @@ const commands = new Set([
   'clear_chat',
   'remove_checkpoint',
   'assist',
+  'answer_media_link',
   'answer_brief',
   'steer',
   'save_direction',

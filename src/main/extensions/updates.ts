@@ -7,6 +7,7 @@ import type { Project } from '@widixo/core/shared/model'
 import { extensionReferences, type Extensions, type TurnExtensions } from './index'
 import type { McpTurn } from './mcp'
 import type { SkillGuide } from './skills'
+import { activateGuide } from './skill-reference'
 
 const request = z.strictObject({
   name: z.string().min(2).max(65),
@@ -75,6 +76,10 @@ export class LiveExtensions {
 
   get guides() {
     return [...this.selected.values()]
+  }
+
+  get runtime() {
+    return this.library.runtime
   }
 
   private register({ mcp, references }: TurnExtensions, servers: ReturnType<typeof mentionedServers>) {
@@ -170,7 +175,7 @@ export class LiveExtensions {
     const { id, kind, label } = ref
     const activity = { activity: name, reference: ref }
     if (kind === 'skill') {
-      const guide = await this.library.skills.read(id)
+      const guide = await activateGuide(this.runtime, await this.library.skills.read(id), this.signal)
       this.signal.throwIfAborted()
       this.selected.set(guide.name, guide)
       return { ...activity, data: { skill: guide.name, content: guide.content } }

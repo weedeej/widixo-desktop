@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { z } from 'zod'
-import type { StorageAdapter } from '@widixo/core/shared/store'
+import { clearStoryObservations, type StorageAdapter } from '@widixo/core/shared/store'
 import type { Message, Preferences } from '@widixo/core/shared/bridge'
 import type { Media, Project, Timeline } from '@widixo/core/shared/model'
 import { directionSchema, requiredLibrariesSchema } from '@widixo/core/shared/direction'
@@ -56,6 +56,8 @@ const media = z.object({
   music: z
     .object({
       bpm: z.number(),
+      meter: z.int().positive().optional(),
+      analysis: z.enum(['recording', 'composer']).optional(),
       beats: times,
       downbeats: times,
       transients: times.optional(),
@@ -68,6 +70,18 @@ const media = z.object({
   transcript: z.array(z.object({ start: time, end: time, text: z.string() })).optional(),
   localNotes: z.object({ path: z.string(), entries: z.array(note) }).optional(),
 })
+const removedMedia = media
+  .pick({
+    id: true,
+    name: true,
+    kind: true,
+    width: true,
+    height: true,
+    duration: true,
+    fps: true,
+    hasAudio: true,
+  })
+  .extend({ path: z.literal('') })
 const observation = z.object({
   mediaId: id,
   key: z.string(),
@@ -95,6 +109,7 @@ const document = z.object({
     .record(z.string(), z.object({ key: z.string(), requiredLibraries: requiredLibrariesSchema }))
     .optional(),
   project: z.object({ id, name: label, media: z.array(media), timeline: timelineSchema }),
+  removedMedia: z.array(removedMedia).optional(),
   undo: z.array(timelineSchema),
   redo: z.array(timelineSchema),
   checkpoints: z.array(z.object({ id, name: label, date: time, timeline: timelineSchema })),
@@ -111,6 +126,7 @@ const document = z.object({
   ),
   usage: tokens.extend({ turns: time, lastTurn: tokens.extend({ toolCalls: time }).optional() }),
   memory: z.object({ scope: z.string(), through: time, summary: z.string() }).optional(),
+  chatResetId: id.optional(),
   story: z
     .preprocess(
       restoreSelection,
@@ -147,6 +163,7 @@ function annotated(item: Source) {
   )
 }
 type DeviceData = {
+  chatResetId?: string
   sources: Record<string, { key: string; path: string; poster?: string }>
   messages: Record<string, Pick<Message, 'file' | 'extensions'>>
   review?: { key: string; value: NonNullable<StoryDraft['review']> }
@@ -209,10 +226,11 @@ function validateRemote(remote: Snapshot) {
     for (const projectId of projects) {
       const session = readSession(JSON.parse(files[projectId + '.json']))
       const { project } = session
+      const historyMedia = [...project.media, ...(session.removedMedia ?? [])]
       if (
         project.id !== projectId ||
         validateTimeline(project).length ||
-        new Set(project.media.map((m) => m.id)).size !== project.media.length
+        new Set(historyMedia.map((m) => m.id)).size !== historyMedia.length
       )
         throw malformed()
       if (session.story) validateDraft(project, session.story)
@@ -221,7 +239,7 @@ function validateRemote(remote: Snapshot) {
         ...session.redo,
         ...session.checkpoints.map((c) => c.timeline),
       ])
-        if (validateTimeline({ ...project, timeline }).length) throw malformed()
+        if (validateTimeline({ ...project, media: historyMedia, timeline }).length) throw malformed()
       for (const item of project.media) {
         if (!(localKey(item.path, 'local-') || item.path === 'relink:' + item.id)) throw malformed()
         if (item.poster && !localKey(item.poster, 'poster-')) throw malformed()
@@ -264,6 +282,15 @@ function toDesktop(data: Session, device: DeviceData | undefined, root: string) 
   return data
 }
 
+function sameReviewedDraft(prior: Session, next: Session) {
+  if (!prior.story || !next.story) return false
+  const expected =
+    next.chatResetId && next.chatResetId !== prior.chatResetId
+      ? clearStoryObservations(prior.story)
+      : prior.story
+  return hash(expected) === hash(next.story)
+}
+
 function toCloud(
   value: unknown,
   device: DeviceData | undefined,
@@ -276,7 +303,7 @@ function toCloud(
     ? JSON.parse(previous)
     : undefined
   const old = new Map(prior?.project.media.map((x) => [x.id, x]))
-  const privateData: DeviceData = { sources: {}, messages: {} }
+  const privateData: DeviceData = { sources: {}, messages: {}, chatResetId: doc.chatResetId }
   doc.project.media = doc.project.media.map((item, i) => {
     const raw: LinkedSource = session.project.media[i]
     const source = old.get(item.id)
@@ -288,7 +315,10 @@ function toCloud(
       : link && link.key === source?.path && link.path !== raw.path && existsSync(link.path)
     const previousSource = changed ? undefined : source
     const key = previousSource?.path ?? replacement ?? 'local-' + randomUUID()
-    if (raw.path !== missing) privateData.sources[item.id] = { key, path: raw.path, poster: raw.poster }
+    // Restoring a removed source creates a fresh key without a device binding.
+    // Legacy relink:<id> keys may still point to real files in other browsers.
+    if (raw.path && raw.path !== missing)
+      privateData.sources[item.id] = { key, path: raw.path, poster: raw.poster }
     return {
       ...item,
       path: key,
@@ -321,7 +351,7 @@ function toCloud(
     oldReview &&
     typeof oldReview.file === 'string' &&
     localKey(oldReview.file, 'output-') &&
-    hash(readSession(prior).story) === hash(doc.story)
+    sameReviewedDraft(readSession(prior), doc)
   ) {
     const clean = z
       .object({ file: z.string(), findings: z.array(z.string()), fingerprint: z.string() })
@@ -362,7 +392,7 @@ export class AccountDocuments implements StorageAdapter {
           files: {},
           devices: {},
           dirty: [],
-          settings: initialSettings,
+          settings: { ...initialSettings, shareAudio: true, shareVideo: true },
           baseHashes: {},
         }
     this.receive(remote)
@@ -434,6 +464,24 @@ export class AccountDocuments implements StorageAdapter {
     renameSync(temp, this.journal)
     this.cache = next
   }
+  private syncedDevices(files: Snapshot['files']) {
+    const devices = { ...this.cache.devices }
+    for (const [key, device] of Object.entries(devices)) {
+      if (!files[key] || files[key] === this.cache.files[key]) continue
+      const { messages, chatResetId }: Session = JSON.parse(files[key])
+      // An offline device can miss the empty chat and receive a repeated
+      // prompt with the same message hash. Never reuse pre-clear selections.
+      if (!messages.length || chatResetId !== device.chatResetId)
+        devices[key] = { ...device, chatResetId, messages: {} }
+      if (device.review && chatResetId && chatResetId !== device.chatResetId && this.cache.files[key]) {
+        const prior = readSession(JSON.parse(this.cache.files[key]))
+        const next = readSession(JSON.parse(files[key]))
+        if (prior.story && device.review.key === hash(prior.story) && sameReviewedDraft(prior, next))
+          devices[key].review = { ...device.review, key: hash(next.story) }
+      }
+    }
+    return devices
+  }
   receive(remote: Snapshot) {
     if (this.writing) return false
     if (this.cache.revision && !remote.revision && !Object.keys(remote.files).length)
@@ -451,7 +499,13 @@ export class AccountDocuments implements StorageAdapter {
       const files = { ...remote.files }
       for (const k of dirty) files[k] = this.cache.files[k]
       if (dirty.length) validateRemote({ ...remote, files })
-      this.persist({ ...this.cache, files, revision: remote.revision, dirty })
+      this.persist({
+        ...this.cache,
+        files,
+        devices: this.syncedDevices(files),
+        revision: remote.revision,
+        dirty,
+      })
     }
     this.failure = undefined
     if (this.cache.dirty.length) void this.flush().catch(() => {})
@@ -469,6 +523,7 @@ export class AccountDocuments implements StorageAdapter {
       dirty: [],
       baseHashes: {},
       files: remote.files,
+      devices: this.syncedDevices(remote.files),
       revision: remote.revision,
     })
     this.failure = undefined

@@ -227,7 +227,12 @@ test('an interrupted package batch leaves no catalog entries or orphaned text fi
   const { root } = await library(t)
   const controller = new AbortController()
   const lib = new SkillLibrary(root, async (): Promise<PackageSkill[]> => [
-    { folder: 'first', text: '# First', references: { 'readme.md': 'Notes' } },
+    {
+      folder: 'first',
+      text: '# First',
+      references: { 'readme.md': 'Notes' },
+      files: new Map([['SKILL.md', Buffer.from('# First')]]),
+    },
     {
       folder: 'next',
       get text() {
@@ -240,4 +245,64 @@ test('an interrupted package batch leaves no catalog entries or orphaned text fi
   await assert.rejects(lib.installPackage('test/pack', controller.signal), { name: 'AbortError' })
   assert.deepEqual(await readdir(join(root, 'skills')), [])
   assert.ok((await lib.list()).every((item) => item.source === 'bundled'))
+})
+
+test('package bytes survive restart and are revoked on disable and uninstall', async (t) => {
+  const { root } = await library(t)
+  const folder = join(root, '.agents', 'skills', 'complete')
+  const files = new Map([
+    ['SKILL.md', Buffer.from('---\r\nname: complete\r\n---\r\nUse the helper.\r\n')],
+    ['scripts/helper.js', Buffer.from('throw Error("must not run on import")')],
+    ['assets/data.bin', Buffer.from([0, 255, 128, 10])],
+    ['.config/hooks.json', Buffer.from('{}')],
+    ['.config/private.md', Buffer.from('local')],
+    ['notes.md', Buffer.from('visible')],
+  ])
+  for (const [path, bytes] of files) {
+    await mkdir(join(folder, path, '..'), { recursive: true })
+    await writeFile(join(folder, path), bytes)
+  }
+  await symlink(root, join(folder, 'external'), 'junction')
+  const original = new SkillLibrary(root, async (_, signal) => readPackage(root, signal))
+  await original.installPackage('test/complete', t.signal)
+  await rm(join(root, '.agents'), { recursive: true })
+  const lib = new SkillLibrary(root)
+  const item = (await lib.list()).find((entry) => entry.name === 'complete')!
+  const guide = await lib.read(item.id)
+  assert.equal(guide.packageId, item.id)
+  assert.deepEqual(guide.references, { 'notes.md': 'visible' })
+  assert.deepEqual((await lib.readPackage(item.id)).files, files)
+  const active = lib.signal(item.id)
+  await lib.setCategory(item.id, 'Tools')
+  assert.equal(active.aborted, false)
+  await lib.setEnabled(item.id, false)
+  assert.equal(active.aborted, true)
+  await assert.rejects(new SkillLibrary(root).readPackage(item.id), /Enable/)
+  await lib.setEnabled(item.id, true)
+  const fresh = lib.signal(item.id)
+  assert.equal(fresh.aborted, false)
+  assert.deepEqual((await lib.readPackage(item.id)).files, files)
+  await lib.remove(item.id)
+  assert.equal(fresh.aborted, true)
+  await assert.rejects(lib.readPackage(item.id), /unavailable/)
+  assert.deepEqual(await readdir(join(root, 'skills')), ['library.json'])
+})
+
+test('package installation rejects unsafe names and reload rejects altered assets', async (t) => {
+  const { root } = await library(t)
+  const files = new Map([['SKILL.md', Buffer.from('# Original')]])
+  const lib = new SkillLibrary(root, async () => [
+    { folder: 'original', text: '# Original', references: {}, files },
+  ])
+  for (const path of ['../outside', '/abs', 'a\\b', 'x:ads', 'COM1.txt', 'dot.', 'space ', 'skill.md']) {
+    files.set(path, Buffer.from('invalid'))
+    await assert.rejects(lib.installPackage('test/source', t.signal), /path|contents/)
+    files.delete(path)
+  }
+  await lib.installPackage('test/source', t.signal)
+  const item = (await lib.list()).find((entry) => entry.name === 'original')!
+  const folder = join(root, 'skills')
+  const archive = (await readdir(folder)).find((file) => file.endsWith('.package.json'))!
+  await writeFile(join(folder, archive), '[]')
+  await assert.rejects(lib.readPackage(item.id), /changed/)
 })

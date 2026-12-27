@@ -151,7 +151,7 @@ export class Controller {
     if (this.codexEdit?.nativeCodex && event.type === 'progress' && event.value)
       this.companion.publish({
         type: 'progress',
-        value: { ...event.value, steerId: undefined, brief: undefined },
+        value: { ...event.value, steerId: undefined, brief: undefined, mediaLink: undefined },
       })
     else this.companion.publish(event)
     if (!this.window.isDestroyed()) this.window.webContents.send('change', event)
@@ -615,6 +615,7 @@ export class Controller {
       case 'cancel':
         this.task?.abort()
         return
+      case 'answer_media_link':
       case 'answer_brief':
       case 'steer': {
         const guidance = this.apiEdit ?? this.codexEdit?.guidance
@@ -622,6 +623,7 @@ export class Controller {
           throw new Error('The assistant has finished. Send a new request.')
         if (phone && this.codexEdit?.nativeCodex)
           throw new Error('Continue this Codex request on the desktop.')
+        if (tool === 'answer_media_link') return guidance.mediaReplacement.answer(a)
         if (tool === 'answer_brief') return guidance.answer(a)
         return guidance.steer(a)
       }
@@ -679,14 +681,8 @@ export class Controller {
       }
       case 'media_sharing': {
         if (phone) throw new Error('Media sharing can only be changed on this computer.')
-        store.configure(
-          z
-            .strictObject({
-              shareVideo: z.boolean().optional(),
-              shareAudio: z.boolean().optional(),
-            })
-            .parse(a),
-        )
+        const { enabled } = z.strictObject({ enabled: z.boolean() }).parse(a)
+        store.configure({ shareAudio: enabled, shareVideo: enabled })
         return
       }
       case 'link':
@@ -809,7 +805,7 @@ export class Controller {
         )
       }
       case 'assist': {
-        const prompt = z.string().trim().min(1).max(16000).parse(a.prompt)
+        const prompt = z.string().trim().min(1).parse(a.prompt)
         const requestId = z.uuid().optional().parse(a.requestId)
         if (this.providers?.usesApi) return this.apiAssistant(a)
         if (!store.settings.linked) throw new Error('Link Codex CLI in Settings first.')

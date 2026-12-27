@@ -26,11 +26,13 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 })
 `
 
-async function fixture(t: TestContext) {
+async function fixture(
+  t: TestContext,
+  signal = AbortSignal.any([t.signal, AbortSignal.timeout(20000)]),
+) {
   const root = await mkdtemp(join(tmpdir(), 'cutline-live-'))
   const store = new Store(join(root, 'projects'))
   const ext = new Extensions(root)
-  const signal = AbortSignal.any([t.signal, AbortSignal.timeout(20000)])
   const updates = new LiveExtensions(ext, () => store.project, signal)
   const guidance = new Guidance(store, updates)
   const previous = {
@@ -492,4 +494,44 @@ test('a follow-up can load a previous guide and discover an approved tool withou
   t.after(() => next.close())
   const directory = await next.directory(store.messages)
   assert.ok(directory.some((entry) => entry.name === '@sounds' && entry.previous))
+})
+
+test('large selections resolve for new messages and live updates', async (t) => {
+  const { store, ext, signal, updates, update } = await fixture(t, t.signal)
+  const names = ['@sounds']
+  const [config] = await ext.servers.details()
+  for (let i = 0; i < 4; i++) {
+    const name = 'library' + i
+    const server = await ext.servers.connect(
+      {
+        name,
+        description: config.description,
+        transport: config.transport,
+        command: config.command,
+        args: config.args,
+        env: config.env,
+        url: config.url,
+      },
+      signal,
+    )
+    await ext.servers.allow(server.id, ['find_sound'])
+    names.push('@' + name)
+  }
+  for (let i = 0; i < 20; i++) {
+    const name = 'guide' + i
+    await ext.skills.save(name, 'Timing', 'Apply timing ' + i)
+    names.push('$' + name)
+  }
+  const { prompt, references } = await update(names.join(' '))
+  assert.equal(references.length, names.length)
+  const initial = await ext.prepare(store.project, prompt, references, signal)
+  try {
+    assert.equal(initial?.guides.length, 20)
+    assert.equal(initial?.mcp.definitions.length, 5)
+  } finally {
+    await initial?.mcp.close()
+  }
+  const live = await updates.prepare(prompt, references)
+  assert.deepEqual(live?.extensions, references)
+  await live?.discard()
 })

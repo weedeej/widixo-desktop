@@ -34,7 +34,9 @@ Widixo uses the built-in streaming detector on every machine. For recordings up 
 
 ## Optional object tracking
 
-The agent can call `track_object` with a normalized bounding box, start time, and duration of up to 30 seconds. Install `opencv-python` in the local Python environment and set `CUTLINE_PYTHON` to the interpreter path if needed. The tracker matches a fixed-size patch eight times a second. It returns positions, a similarity and coverage score, and a loss time when it loses the subject. Distinctive textures work best. Repeated patterns, rotation, scale changes and occlusion can confuse it.
+The agent can call `track_object` with a normalized bounding box, start time, and duration of up to 30 seconds. Desktop account providers can return timed boxes from permitted video reads or silent video samples. Codex can submit positions after native range review and inspection of timestamped frames. Each position and optional loss time must match a delivered sample of the same source. A description alone cannot establish a track. These estimates do not count as shot review.
+
+If native tracking is unavailable or the observations are unusable, Desktop falls back to OpenCV. Install `opencv-python` in the local Python environment and set `CUTLINE_PYTHON` to the interpreter path if needed. The local tracker matches a fixed-size patch eight times a second. It returns positions, a similarity and coverage score, and a loss time when it loses the subject. Distinctive textures work best. Repeated patterns, rotation, scale changes and occlusion can confuse it.
 
 ## Optional local transcription
 

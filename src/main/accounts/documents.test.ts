@@ -9,7 +9,7 @@ import { edit } from '@widixo/core/shared/edit'
 import { timelineSchema } from '@widixo/core/shared/edit/validation'
 import { selectionSchema, storyboard } from '@widixo/core/shared/production'
 import { Store } from '../store'
-import { validateContext } from '../perception/coverage'
+import { sourceKey, validateContext } from '../perception/coverage'
 import { SourceContext } from '../perception/context'
 import type { Annotated } from '../perception/moments'
 import { AccountClient, accountOrigin, authorize, Conflict, type Snapshot } from './client'
@@ -39,6 +39,23 @@ function projects(t: TestContext) {
   return { open, service, parent }
 }
 
+test('Codex sharing stays local when another Desktop profile opens a synced library', async (t) => {
+  const { open, service } = projects(t)
+  const first = open()
+  first.store.configure({ shareAudio: false, shareVideo: false })
+  first.store.rename('Shared')
+  await first.docs.flush()
+  const portable = JSON.parse(service.state.files['library.json']).settings
+  assert.equal(portable.shareAudio, undefined)
+  assert.equal(portable.shareVideo, undefined)
+  const other = open('second').store.settings
+  assert.equal(other.shareAudio, true)
+  assert.equal(other.shareVideo, true)
+  const reopened = open().store.settings
+  assert.equal(reopened.shareAudio, false)
+  assert.equal(reopened.shareVideo, false)
+})
+
 test('API limits survive project sync and stay on the desktop profile that set them', async (t) => {
   const { open, service } = projects(t)
   const first = open()
@@ -55,6 +72,98 @@ test('API limits survive project sync and stay on the desktop profile that set t
   const reopened = open()
   assert.equal(reopened.store.project.name, 'Remote changes')
   assert.deepEqual(reopened.store.settings.apiEditLimits, limits)
+})
+
+test('sync preserves removed clip and layer sources for history, checkpoints and relinking', async (t) => {
+  const { open, parent, service } = projects(t)
+  const first = open()
+  const original = {
+    id: randomUUID(),
+    name: 'shot.mov',
+    path: join(parent, 'private.mov'),
+    kind: 'video' as const,
+    duration: 2,
+    width: 256,
+    height: 256,
+    fps: 24,
+    hasAudio: false,
+  }
+  writeFileSync(original.path, 'original')
+  first.store.putMedia([original])
+  const empty = first.store.project.timeline
+  first.store.commit({
+    ...empty,
+    renderer: 'production',
+    clips: [
+      {
+        id: 'main',
+        track: 'video',
+        mediaId: original.id,
+        start: 0,
+        duration: 1,
+        sourceIn: 0,
+        volume: 1,
+        speed: 1,
+        scene: {
+          layout: 'full',
+          layers: [
+            {
+              id: 'inset',
+              kind: 'media',
+              mediaId: original.id,
+              start: 0,
+              duration: 1,
+              x: 0.5,
+              y: 0.5,
+              width: 0.5,
+              height: 0.5,
+            },
+          ],
+        },
+      },
+    ],
+  })
+  const checkpoint = first.store.checkpoint('Inset')
+  first.store.commit(empty)
+  await first.docs.flush()
+  const sourceKey = () =>
+    JSON.parse(service.state.files[first.store.project.id + '.json']).project.media[0].path
+  const originalKey = sourceKey()
+  const other = open('other')
+  other.store.removeMedia(original.id)
+  await other.docs.flush()
+  const reopened = open()
+  assert.equal(reopened.store.project.media.length, 0)
+  reopened.store.history('undo')
+  assert.deepEqual(reopened.store.snapshot.missing, [original.id])
+  reopened.store.history('redo')
+  assert.deepEqual(reopened.store.project.timeline, empty)
+  reopened.store.removeMedia(original.id)
+  await reopened.docs.flush()
+  const restored = open('other')
+  restored.store.restore(checkpoint)
+  assert.deepEqual(restored.store.snapshot.missing, [original.id])
+  await restored.docs.flush()
+  const restoredKey = sourceKey()
+  assert.match(restoredKey, /^local-/)
+  assert.notEqual(restoredKey, originalKey)
+  restored.store.rename('Restored')
+  await restored.docs.flush()
+  assert.equal(sourceKey(), restoredKey)
+  assert.deepEqual(open().store.snapshot.missing, [original.id])
+  const path = join(parent, 'replacement.mov')
+  writeFileSync(path, 'replacement')
+  const { id, media } = restored.store.project
+  restored.store.putMedia([await restored.docs.relink(id, media[0], { ...original, path })])
+  await restored.docs.flush()
+  const linked = open('other').store
+  assert.deepEqual(linked.snapshot.missing, [])
+  const clip = linked.project.timeline.clips[0]
+  for (const source of [clip, clip.scene!.layers[0]]) {
+    assert.equal(linked.project.media.find((item) => item.id === source.mediaId)?.path, path)
+  }
+  assert.deepEqual(open().store.snapshot.missing, [original.id])
+  assert.doesNotMatch(service.state.files[id + '.json'], /private\.mov|replacement\.mov/)
 })
 
 test('sync guards multitrack history and checkpoints while keeping single-track sessions compatible', async (t) => {
@@ -232,6 +341,110 @@ test('signed observations and draft evidence follow exact originals across devic
   assert.equal((await recall()).data.total, 0)
   await assert.rejects(validate(), /Missing reviewed context/)
   await docs.flush()
+})
+
+test('clearing synced chat removes recalled observations and summaries without changing the edit', async (t) => {
+  const { open, parent, service } = projects(t)
+  const { store, docs } = open()
+  const media = {
+    id: randomUUID(),
+    kind: 'image' as const,
+    name: 'photo.png',
+    path: join(parent, 'photo.png'),
+    width: 256,
+    height: 256,
+    duration: 0,
+    fps: 0,
+    hasAudio: false,
+    context: 'User note',
+  }
+  writeFileSync(media.path, 'photo')
+  store.putMedia([media])
+  const id = store.project.id
+  const entry = {
+    mediaId: media.id,
+    key: await sourceKey(media, docs.sources),
+    time: 0,
+    samples: [0],
+    event: 'Private event',
+    observation: 'Private observation',
+    uncertainty: 'Private uncertainty',
+  }
+  store.writeObservations(id, [entry])
+  const recall = (s: Store) => new SourceContext(s, () => s.project.media).recall({})
+  assert.equal((await recall(store)).data.total, 1)
+  store.beginTurn('Private brief '.repeat(100))
+  await store.contextFor(store.beginTurn('Continue'), {
+    budget: 100,
+    summaryBudget: 1000,
+    summarize: async () => 'Private summary',
+  })
+  store.recordTurn({ input: 20, output: 10, cached: 5, toolCalls: 1 })
+  const timeline = {
+    ...store.project.timeline,
+    clips: [
+      {
+        id: 'opening',
+        track: 'video' as const,
+        decision: { role: 'Opening', reason: 'Introduce the scene' },
+        mediaId: media.id,
+        start: 0,
+        duration: 1,
+        sourceIn: 0,
+        volume: 1,
+        speed: 1,
+      },
+    ],
+  }
+  store.commit(timeline)
+  const review = { file: join(store.cache, 'draft.mp4'), fingerprint: 'local', findings: [] }
+  store.stage({
+    revision: randomUUID(),
+    timeline,
+    review,
+    context: {
+      story: 'Opening',
+      total: 1,
+      surveyed: 1,
+      unavailable: [],
+      evidence: [{ ...entry, clipId: 'opening' }],
+    },
+  })
+  await docs.flush()
+  assert.match(service.state.files[id + '.json'], /Private summary/)
+  const second = open('second')
+  second.store.clearChat()
+  await second.docs.flush()
+  assert.doesNotMatch(JSON.stringify(service.state.files), /Private/)
+  const reopened = open()
+  assert.deepEqual(reopened.store.messages, [])
+  assert.deepEqual(reopened.store.snapshot.usage, store.snapshot.usage)
+  assert.deepEqual(reopened.store.project.timeline, timeline)
+  assert.equal(reopened.store.project.media[0].context, media.context)
+  assert.deepEqual(reopened.store.story?.timeline, timeline)
+  assert.deepEqual(reopened.store.story?.review, review)
+  await validateContext(
+    reopened.store.project,
+    reopened.store.requireStory().context,
+    reopened.docs.sources,
+  )
+  assert.equal((await recall(reopened.store)).data.total, 0)
+})
+
+test('an offline Desktop cannot restore old tool selections when the same prompt follows a remote clear', async (t) => {
+  const { open } = projects(t)
+  const first = open()
+  const references = [{ kind: 'skill' as const, id: 'pacing', label: 'Pacing' }]
+  first.store.beginTurn('Adjust timing', undefined, 'assistant', references)
+  await first.docs.flush()
+  assert.deepEqual(open().store.messages[0].extensions, references)
+  const second = open('second')
+  second.store.clearChat()
+  assert.deepEqual(second.store.beginTurn('Adjust timing'), [])
+  await second.docs.flush()
+  const reopened = open().store
+  assert.equal(reopened.messages[0].text, 'Adjust timing')
+  assert.equal(reopened.messages[0].extensions, undefined)
 })
 
 test('Desktop defaults to the new Widixo domain and still accepts explicit account services', (t) => {

@@ -1,5 +1,7 @@
 import { resolve } from 'node:path'
 import type { Media } from '@widixo/core/shared/model'
+import { z } from 'zod'
+import { covered } from './coverage'
 import { run } from '../process'
 
 interface Box {
@@ -14,6 +16,75 @@ interface Track {
   /** Mean match over the requested range. Untracked samples count as zero. */
   confidence: number
   lostAt?: number
+}
+
+const unit = z.number().min(0).max(1)
+const box = { x: unit, y: unit, width: unit.positive(), height: unit.positive() }
+const requestSchema = z.strictObject({
+  mediaId: z.string().min(1),
+  time: z.number().nonnegative(),
+  duration: z.number().positive().max(30),
+  ...box,
+})
+const positions = z.strictObject({
+  track: z
+    .array(z.strictObject({ ...box, time: z.number().nonnegative(), confidence: unit }))
+    .nonempty(),
+  lostAt: z.number().nonnegative().optional(),
+})
+export const trackingTool = {
+  description:
+    'Track a distinctive patch for up to 30s. Use normalized 0–1 coordinates from top left. Returns source timestamps, confidence and lostAt on disappearance. For add_layer on an untransformed matching canvas at normal speed use center (x + width/2, y + height/2), start = sample time - clip sourceIn. Adjust for framing and playback changes.',
+  schema: requestSchema,
+}
+export const codexTrackingTool = {
+  ...trackingTool,
+  schema: requestSchema.extend(positions.partial().shape),
+}
+type Request = Box & { time: number; duration: number }
+export type ReadTrack = (
+  media: Media,
+  request: Request,
+) => Promise<
+  | {
+      observation: unknown
+      delivered: (times: number[]) => boolean | Promise<boolean>
+    }
+  | undefined
+>
+
+async function modelTrack(media: Media, request: Request, read: ReadTrack): Promise<Track | undefined> {
+  const result = await read(media, request)
+  if (!result) return
+  const parsed = positions.safeParse(result.observation)
+  if (!parsed.success) return
+  const { track, lostAt } = parsed.data
+  const { time, duration, x, y, width, height } = request
+  const first = track[0]
+  if (
+    first.time !== time ||
+    first.x !== x ||
+    first.y !== y ||
+    first.width !== width ||
+    first.height !== height
+  )
+    return
+  if (track.some((p) => p.x + p.width > 1 || p.y + p.height > 1 || !p.confidence)) return
+  const times = track.map((p) => p.time)
+  if (lostAt !== undefined) times.push(lostAt)
+  const end = time + duration
+  if (times.length < 2 || times.some((t, i) => t >= end || (i > 0 && t <= times[i - 1]))) return
+  if (
+    (lostAt === undefined && !covered(media, time, end, times).length) ||
+    !(await result.delivered(times))
+  )
+    return
+  const confidence = track.reduce((sum, p) => sum + p.confidence, 0) / track.length
+  return {
+    track,
+    confidence: lostAt === undefined ? confidence : confidence * ((lostAt - time) / duration),
+    ...(lostAt !== undefined && { lostAt }),
+  }
 }
 
 // OpenCV only sees pixels. Use FFmpeg for local-only input, rotation and VFR
@@ -99,8 +170,10 @@ print(json.dumps(result))
 
 export async function trackObject(
   media: Media,
-  options: Box & { time: number; duration: number },
+  options: Request,
   signal?: AbortSignal,
+  read?: ReadTrack,
+  processing?: () => void,
 ): Promise<Track> {
   signal?.throwIfAborted()
   if (media.kind !== 'video') throw new Error(`${media.name} has no moving image.`)
@@ -110,6 +183,12 @@ export async function trackObject(
   }
   if (!(x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= 1 && y + height <= 1)) {
     throw new Error('Select a box inside the source frame using normalized coordinates.')
+  }
+  if (read) {
+    const result = await modelTrack(media, options, read)
+    signal?.throwIfAborted()
+    if (result) return result
+    processing?.()
   }
   const scale = Math.min(1, 640 / Math.max(media.width, media.height))
   const W = Math.round(media.width * scale)

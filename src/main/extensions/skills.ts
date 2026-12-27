@@ -1,10 +1,10 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, open, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join, resolve } from 'node:path'
 import { parseDocument } from 'yaml'
 import { z } from 'zod'
 import type { SkillItem } from '@widixo/core/shared/extensions'
-import { downloadSkillPackage, readMarkdown, skillLimit } from './skill-package'
+import { downloadSkillPackage, readMarkdown, skillLimit, unpackSkill } from './skill-package'
 
 const assets = process.versions.electron
   ? join(__dirname, 'assets')
@@ -21,6 +21,7 @@ const catalog = z.strictObject({
       description: z.string().min(1).max(1024),
       file: z.uuid(),
       category: z.string().max(48).optional(),
+      archive: z.string().length(64).optional(),
       references: z.boolean().optional(),
     }),
   ),
@@ -31,6 +32,7 @@ export interface SkillGuide {
   name: string
   description: string
   content: string
+  packageId?: string
   references?: Record<string, string>
 }
 
@@ -66,8 +68,8 @@ function describe(description: string) {
   return value
 }
 
-// Only the two author-facing fields have meaning here. YAML cannot configure
-// tools, permissions, executable hooks or additional files.
+// Extract only the display fields here. The package runtime receives the original
+// SKILL.md separately. Importing standalone Markdown never enables executable files.
 function imported(text: string, filename: string) {
   let name: string | undefined
   let description: string | undefined
@@ -132,6 +134,17 @@ let bundledSkills: ReturnType<typeof bundled> | undefined
 export class SkillLibrary {
   private readonly directory: string
   private readonly index: string
+  private readonly active = new Map<string, AbortController>()
+
+  signal(id: string) {
+    let controller = this.active.get(id)
+    if (!controller) {
+      controller = new AbortController()
+      this.active.set(id, controller)
+    }
+    return controller.signal
+  }
+
   private queue = Promise.resolve()
   constructor(
     root: string,
@@ -155,7 +168,7 @@ export class SkillLibrary {
   }
 
   private async entries(data: Catalog): Promise<SkillItem[]> {
-    const local = data.items.map(({ file, references, ...item }) => ({
+    const local = data.items.map(({ file, references, archive, ...item }) => ({
       ...item,
       category: categoryName(item.category, item.source),
     }))
@@ -182,24 +195,35 @@ export class SkillLibrary {
 
   // One writer at a time. A fresh body and an atomic catalog swap keep a
   // failed save from changing the last usable version of the skill.
-  private change<T>(edit: (data: Catalog) => Promise<T>) {
+  private change<T>(edit: (data: Catalog) => Promise<T>, signal?: AbortSignal) {
     const operation = this.queue.then(async () => {
       const data = await this.load()
       const before = data.items.map((item) => item.file)
       const temp = this.index + '.' + randomUUID()
       const discard = async (id: string) => {
         await unlink(join(this.directory, id + '.md')).catch(() => {})
+        await unlink(join(this.directory, id + '.package.json')).catch(() => {})
         await unlink(join(this.directory, id + '.refs.json')).catch(() => {})
       }
       let result: T
       try {
         result = await edit(data)
         await writeFile(temp, JSON.stringify(data), { flag: 'wx', flush: true })
+        signal?.throwIfAborted()
         await rename(temp, this.index)
       } catch (error) {
         await unlink(temp).catch(() => {})
         for (const { file } of data.items) if (!before.includes(file)) await discard(file)
         throw error
+      }
+      for (const [id, controller] of this.active) {
+        if (
+          data.disabled.includes(id) ||
+          !data.items.some((item) => item.id === id && before.includes(item.file))
+        ) {
+          this.active.delete(id)
+          controller.abort()
+        }
       }
       for (const id of before) if (!data.items.some((item) => item.file === id)) await discard(id)
       return result
@@ -270,7 +294,7 @@ export class SkillLibrary {
       const names = new Set((await this.entries(data)).map((item) => item.name))
       const installed: string[] = []
       const skipped: string[] = []
-      for (const { text, folder, references } of skills) {
+      for (const { text, folder, references, files } of skills) {
         signal.throwIfAborted()
         let name: string, description: string, body: string
         try {
@@ -288,6 +312,9 @@ export class SkillLibrary {
           continue
         }
         const file = randomUUID()
+        const archive =
+          files && JSON.stringify(Array.from(files, ([path, bytes]) => [path, bytes.toString('base64')]))
+        if (archive) unpackSkill(archive)
         const hasFiles = Object.keys(references).length > 0
         data.items.push({
           id: randomUUID(),
@@ -296,9 +323,15 @@ export class SkillLibrary {
           name,
           description,
           category: group,
+          archive: archive && createHash('sha256').update(archive).digest('hex'),
           references: hasFiles,
         })
         await writeFile(join(this.directory, file + '.md'), body, { flag: 'wx', flush: true })
+        if (archive)
+          await writeFile(join(this.directory, file + '.package.json'), archive, {
+            flag: 'wx',
+            flush: true,
+          })
         if (hasFiles)
           await writeFile(join(this.directory, file + '.refs.json'), JSON.stringify(references), {
             flag: 'wx',
@@ -309,7 +342,7 @@ export class SkillLibrary {
       }
       signal.throwIfAborted()
       return { installed, skipped }
-    })
+    }, signal)
   }
 
   async setCategory(id: string, category: string) {
@@ -337,6 +370,21 @@ export class SkillLibrary {
     })
   }
 
+  async readPackage(id: string) {
+    await this.queue
+    const data = await this.load()
+    const item = data.items.find((entry) => entry.id === id)
+    if (!item?.archive || item.source !== 'installed') throw new Error('Skill package unavailable.')
+    if (data.disabled.includes(id)) throw new Error('Enable this skill in Settings before using it.')
+    const signal = this.signal(id)
+    // Allow for base64 expansion and escaped filenames.
+    const raw = await readMarkdown(join(this.directory, item.file + '.package.json'), 2 * 24 * 1024 ** 2)
+    signal.throwIfAborted()
+    if (createHash('sha256').update(raw).digest('hex') !== item.archive)
+      throw new Error('Skill package changed. Install it again.')
+    return { name: item.name, files: unpackSkill(raw) }
+  }
+
   async read(id: string) {
     return this.inspect(id, true)
   }
@@ -354,7 +402,12 @@ export class SkillLibrary {
     const content = await readMarkdown(path).catch(() => {
       throw new Error('Could not open this skill. Restore its Markdown file or install it again.')
     })
-    const result = { name: item.name, description: item.description, content }
+    const result = {
+      name: item.name,
+      description: item.description,
+      content,
+      ...(local?.archive && { packageId: id }),
+    }
     if (!local?.references) return result
     const docs = await readMarkdown(join(this.directory, local.file + '.refs.json'), 12 * 1024 ** 2)
     const references = z.record(z.string(), z.string()).parse(JSON.parse(docs))

@@ -3,24 +3,25 @@ import type { Project } from '@widixo/core/shared/model'
 import type { ExtensionCatalog, Reference } from '@widixo/core/shared/extensions'
 import { parseReferences, referenceOptions } from '@widixo/core/shared/composer'
 import { SkillLibrary } from './skills'
+import { SkillRuntime } from './skill-runtime'
+import { activateGuide } from './skill-reference'
 import { ServerLibrary } from './servers'
 import { McpTurn } from './mcp'
 import { LibraryRegistry } from './libraries'
 import type { ConfirmHost } from '../workshop/approvals'
 
-const selection = z
-  .array(
-    z.strictObject({
-      kind: z.enum(['skill', 'media', 'clip', 'server', 'library']),
-      id: z.string().min(1).max(214),
-      label: z.string().min(1).max(500),
-    }),
-  )
-  .max(24)
+const selection = z.array(
+  z.strictObject({
+    kind: z.enum(['skill', 'media', 'clip', 'server', 'library']),
+    id: z.string().min(1).max(214),
+    label: z.string().min(1).max(500),
+  }),
+)
 
 export interface TurnExtensions {
   references: Reference[]
   guides: Awaited<ReturnType<SkillLibrary['read']>>[]
+  runtime?: SkillRuntime
   mcp: McpTurn
 }
 
@@ -33,10 +34,12 @@ export function extensionReferences(refs: Reference[] = []) {
 
 export class Extensions {
   readonly skills: SkillLibrary
+  readonly runtime: SkillRuntime
   readonly servers: ServerLibrary
   readonly libraries: LibraryRegistry
   constructor(root: string, confirm?: ConfirmHost, onChanged?: () => void) {
     this.skills = new SkillLibrary(root)
+    this.runtime = new SkillRuntime(this.skills, confirm)
     this.servers = new ServerLibrary(root, undefined, undefined, confirm, onChanged)
     this.libraries = new LibraryRegistry(root)
   }
@@ -95,11 +98,12 @@ export class Extensions {
       const mode = options.onDemand ? 'onDemand' : multipleServers ? 'multiple' : 'single'
       for (const ref of references) {
         signal.throwIfAborted()
-        if (ref.kind === 'skill') guides.push(await this.skills.read(ref.id))
+        if (ref.kind === 'skill')
+          guides.push(await activateGuide(this.runtime, await this.skills.read(ref.id), signal))
         if (ref.kind === 'server' && !options.attached?.has(ref.id))
           await this.servers.attach(mcp, ref.id, signal, mode)
       }
-      return { references, guides, mcp }
+      return { references, guides, mcp, runtime: this.runtime }
     } catch (error) {
       await mcp.close()
       throw error

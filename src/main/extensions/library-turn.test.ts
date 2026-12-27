@@ -132,6 +132,61 @@ test('Desktop API edits receive enabled versions and can update templates with n
   assert.equal(store.directions[0].version, 2)
 })
 
+test('a delegated Desktop API composition presents its full code for approval', async (t) => {
+  const { store, extensions, root } = await profile(t)
+  const provider = { apiId: crypto.randomUUID(), activeModel: 'demo', connected: true }
+  const content = 'import React from "react"\n// Composition for approval'
+  const approvals: string[] = []
+  const call = (name: string, args: object) => ({
+    choices: [
+      {
+        message: {
+          tool_calls: [
+            { id: name, type: 'function', function: { name, arguments: JSON.stringify(args) } },
+          ],
+        },
+      },
+    ],
+  })
+  const providers = new DesktopProviders(root, async (path, body) => {
+    if (body.tool === 'cloud_context') return { output: 4096 }
+    if (path === '/provider') return { provider, vision: false }
+    assert.equal(path, '/completion')
+    const last = (body.messages as any[]).at(-1)
+    if (last.tool_call_id === 'spawn_agent') return call('wait_agent', JSON.parse(last.content))
+    if (last.tool_call_id === 'wait_agent') {
+      assert.match(last.content, /User declined/)
+      return { choices: [{ message: { content: 'No render.' } }] }
+    }
+    if (last.tool_call_id === 'render_composition') {
+      assert.match(last.content, /not approved/)
+      return { choices: [{ message: { content: 'User declined' } }] }
+    }
+    if (JSON.stringify(last.content).includes('Build the opener')) {
+      const names = (body.tools as any[]).map((item) => item.function.name)
+      assert.ok(names.includes('render_composition'))
+      assert.ok(!names.includes('run_script'))
+      return call('render_composition', { content, composition: 'Demo' })
+    }
+    return call('spawn_agent', { task: 'Build the opener' })
+  })
+  t.after(() => providers.close())
+  await providers.command('cloud_use', { id: provider.apiId }, false, () => {})
+  await new ApiEdit(store, extensions).run(
+    providers,
+    { prompt: 'Use spawn_agent and wait_agent for a render_composition preview.' },
+    t.signal,
+    () => {},
+    () => {},
+    async ({ detail }) => {
+      approvals.push(detail)
+      return false
+    },
+  )
+  assert.deepEqual(approvals, [content])
+  assert.deepEqual(store.project.media, [])
+})
+
 test('an API composition requires the whole TSX entry in Request approval mode', async (t) => {
   const { store } = await profile(t)
   const content = 'import React from "react"\n// Complete generated code for review'
@@ -246,4 +301,41 @@ test('Full access applies a previously reviewed API cut without asking again onl
   assert.deepEqual(prompts, [])
   assert.equal(store.project.timeline.clips.length, 1)
   assert.equal(store.story, undefined)
+})
+
+test('Desktop API accepts many skill mentions on send and steering', async (t) => {
+  const { store, extensions, root } = await profile(t)
+  const names = Array.from({ length: 25 }, (_, i) => 'guide' + i)
+  for (const name of names) await extensions.skills.save(name, 'Timing', 'Instructions for ' + name)
+  const prompt = names.map((name) => '$' + name).join(' ')
+  const references = parseReferences(prompt, referenceOptions(store.project, await extensions.catalog()))
+  assert.equal(references.length, names.length)
+  const provider = { apiId: crypto.randomUUID(), activeModel: 'demo', connected: true }
+  const turn = new ApiEdit(store, extensions)
+  let steered = false
+  const providers = new DesktopProviders(root, async (path, body) => {
+    if (body.tool === 'cloud_context') return { output: 4096 }
+    if (path === '/provider') return { provider, vision: false }
+    assert.equal(path, '/completion')
+    assert.match(JSON.stringify(body.messages), /Instructions for guide24/)
+    if (!steered)
+      steered = await turn.steer({
+        id: turn.steerId,
+        requestId: crypto.randomUUID(),
+        prompt,
+        references,
+      })
+    return { choices: [{ message: { content: 'Done' } }] }
+  })
+  t.after(() => providers.close())
+  await providers.command('cloud_use', { id: provider.apiId }, false, () => {})
+  await turn.run(
+    providers,
+    { prompt, references },
+    t.signal,
+    () => {},
+    () => {},
+    async () => false,
+  )
+  assert.ok(steered)
 })

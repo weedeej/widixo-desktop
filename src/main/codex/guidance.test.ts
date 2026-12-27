@@ -7,7 +7,10 @@ import type { CodexClient } from './client'
 import { Guidance, readOnlyTurn } from './guidance'
 
 const questions = [
-  { question: 'Who will watch the trailer?', choices: ['Friends', 'Visitors'] },
+  {
+    question: 'Who will watch the trailer?',
+    choices: ['Friends', 'Visitors', 'Family', 'Locals', 'Fans'],
+  },
   { question: 'How should the ferry arrival feel?', choices: ['Quiet', 'Energetic'] },
   { question: 'Which memory matters most?', choices: [] },
   { question: 'Which sound should lead?', choices: ['Waves', 'Music'] },
@@ -99,8 +102,12 @@ test('the in-turn brief rejects incomplete and duplicate questions and accepts o
   const first: Event = events[0]
   assert.ok(first.type === 'progress' && first.value?.brief)
   assert.deepEqual(first.value.brief.questions, questions)
-  guidance.answer({ id: first.value.brief.id, answers: ['Friends', '', '', '', ''] })
-  assert.match(await result, /Friends/)
+  const memory = 'The sunset swim. '.repeat(50).trim()
+  guidance.answer({ id: first.value.brief.id, answers: ['Fans', '', memory, '', ''] })
+  assert.equal(
+    await result,
+    `Who will watch the trailer?\nFans\n\nWhich memory matters most?\n${memory}`,
+  )
   assert.ok(guidance.steerId)
   await assert.rejects(request({ questions }), /already provided/)
 })
@@ -169,6 +176,40 @@ test('messages during preparation join the first edit once and expire at handove
   assert.equal(messages.length, 2)
   assert.deepEqual(guidance.takeUpdates(), [])
   await assert.rejects(guidance.steer(early), /finished/)
+})
+
+test('live steering delivers long updates in order and ignores replays of accepted IDs', async () => {
+  const { guidance, messages } = session()
+  const delivered: unknown[] = []
+  guidance.start(
+    {
+      async request(_method, params) {
+        delivered.push(params)
+        return { turnId: 'first' }
+      },
+    },
+    'editing',
+    'first',
+  )
+  const updates = Array.from({ length: 21 }, (_, i) => ({
+    id: guidance.steerId,
+    requestId: randomUUID(),
+    prompt: i === 20 ? 'Keep the waves. '.repeat(1001).trim() : `Keep shot ${i}.`,
+  }))
+  for (const update of updates) await guidance.steer(update)
+  assert.equal(await guidance.steer(updates[0]), true)
+  assert.deepEqual(
+    delivered,
+    updates.map(({ prompt }) => ({
+      threadId: 'editing',
+      expectedTurnId: 'first',
+      input: [{ type: 'text', text: prompt }],
+    })),
+  )
+  assert.deepEqual(
+    messages,
+    updates.map(({ prompt, requestId }) => ({ role: 'user', text: prompt, requestId })),
+  )
 })
 
 test('steering targets the live turn and logs a matching acknowledgement exactly once', async () => {

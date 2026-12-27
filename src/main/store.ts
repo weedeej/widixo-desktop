@@ -27,5 +27,6 @@ export class Store extends ProjectStore {
         write: atomic,
       },
     )
+    if (this.isNew) this.configure({ shareAudio: true, shareVideo: true })
   }
 }

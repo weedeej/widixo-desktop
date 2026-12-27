@@ -157,7 +157,6 @@ async function open(config: Connection, folder: string, signal: AbortSignal) {
         )
           continue
         tools.set(tool.name, { tool, permission: permission(tool, secrets) })
-        if (tools.size > 500) throw new Error('Too many tools')
       }
       cursor = result.nextCursor
       if (!cursor) break
@@ -303,10 +302,7 @@ export class McpTurn {
       inputSchema: JSON.parse(safeJson(tool.inputSchema, session.secrets)),
       description: 'External tool from @' + server + ' • ' + grant.name + '. ' + grant.description,
     }
-    if (
-      this.definitions.length >= 48 ||
-      JSON.stringify([...this.definitions, definition]).length > 150000
-    )
+    if (JSON.stringify([...this.definitions, definition]).length > 150000)
       throw new Error('Too many external tools for one request. Select fewer in MCP settings.')
     this.definitions.push(definition)
     this.bound.set(name, { session, server, name: tool.name })

@@ -29,6 +29,9 @@ test('Local saves guest edits across restarts and rejects account commands even 
       'desktop_logout',
       'cloud_status',
       'cloud_connect',
+      'cloud_update',
+      'cloud_capabilities',
+      'cloud_select_model',
       'use_codex',
     ])
       await assert.rejects(workspace.command(tool, {}), /unavailable in Local/)

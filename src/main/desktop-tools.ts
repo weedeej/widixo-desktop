@@ -50,8 +50,10 @@ export const onlineTools = {
   },
 }
 
+type ImportTarget = Pick<Tools, 'store'> & { production: Pick<Tools['production'], 'addGenerated'> }
+
 async function importMedia(
-  tools: Tools,
+  tools: ImportTarget,
   source: MediaSource,
   signal: AbortSignal,
   progress: (fraction: number) => void,
@@ -67,6 +69,20 @@ async function importMedia(
     if (media.poster) await unlink(media.poster).catch(() => {})
     await unlink(media.path).catch(() => {})
     throw error
+  }
+}
+
+export async function importLink(
+  tools: ImportTarget,
+  url: string,
+  signal: AbortSignal,
+  progress: (fraction: number) => void,
+  label?: string,
+) {
+  const media = await importMedia(tools, url, signal, progress, label)
+  const { id: mediaId, name, kind, duration, width, height, hasAudio } = media
+  return {
+    data: { mediaId, name, kind, duration, width, height, hasAudio, activity: 'Imported ' + name },
   }
 }
 
@@ -104,11 +120,7 @@ export async function execute(
   }
   if (key === 'import_url') {
     if (!args.url || args.handle) throw new Error('Choose one direct media link.')
-    const media = await importMedia(tools, args.url, signal, progress, args.name)
-    const { id: mediaId, name, kind, duration, width, height, hasAudio } = media
-    return {
-      data: { mediaId, name, kind, duration, width, height, hasAudio, activity: 'Imported ' + name },
-    }
+    return importLink(tools, args.url, signal, progress, args.name)
   }
   if (key === 'search_youtube') {
     if (!tools.context || !store.settings.linked)

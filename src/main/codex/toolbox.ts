@@ -29,7 +29,7 @@ export function toolbox(
   nativeCodex = false,
 ) {
   const guidance = editingGuidance(media, nativeCodex)
-  // Keep the native agent tool names free. Widixo's read-only helpers remain
+  // Keep the native agent tool names free. Widixo's helpers remain
   // available through find_tools and run_tool.
   const initial = extract
     ? catalog

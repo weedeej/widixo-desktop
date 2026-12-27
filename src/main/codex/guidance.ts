@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { Event, Tokens } from '@widixo/core/shared/bridge'
+import { MediaReplacement } from '@widixo/core/assistant/media-replacement'
 import { CreativeBrief } from '@widixo/core/assistant/brief'
 import type { Store } from '../store'
 import type { LiveExtensions } from '../extensions/updates'
@@ -9,12 +10,12 @@ import type { CodexClient } from './client'
 const message = z.strictObject({
   id: z.uuid(),
   requestId: z.uuid(),
-  prompt: z.string().trim().min(1).max(16000),
+  prompt: z.string().trim().min(1),
   references: z.unknown().optional(),
 })
 const question = z.strictObject({
   question: z.string().trim().min(3).max(200),
-  choices: z.array(z.string().trim().min(1).max(100)).max(4),
+  choices: z.array(z.string().trim().min(1).max(100)),
 })
 const questions = z.strictObject({ questions: z.array(question).length(5) })
 
@@ -105,9 +106,11 @@ export async function readOnlyTurn(
 // One instance belongs to a single editing request. Public request IDs are
 // opaque so a suspended companion can never answer or steer a later turn.
 export class Guidance extends CreativeBrief {
+  readonly mediaReplacement = new MediaReplacement()
   private live?: { id: string; threadId: string; turnId: string; client: Pick<CodexClient, 'request'> }
   private preparing?: { id: string; input: { type: string; text: string }[] }
   private sending = false
+  private readonly seen = new Set<string>()
   private asked = false
   private asking = false
   constructor(
@@ -118,7 +121,7 @@ export class Guidance extends CreativeBrief {
   }
 
   get steerId() {
-    return this.asking ? undefined : (this.live?.id ?? this.preparing?.id)
+    return this.asking || this.waiting ? undefined : (this.live?.id ?? this.preparing?.id)
   }
 
   async requestBrief(raw: unknown, signal: AbortSignal, emit: (event: Event) => void) {
@@ -160,6 +163,7 @@ export class Guidance extends CreativeBrief {
   async steer(raw: unknown) {
     const input = message.parse(raw)
     if (this.steerId !== input.id) throw new Error('The edit has finished. Send this as a new message.')
+    if (this.seen.has(input.requestId)) return true
     if (this.sending) throw new Error('Wait for the previous update to arrive.')
     this.sending = true
     let staged: Awaited<ReturnType<LiveExtensions['prepare']>>
@@ -182,6 +186,7 @@ export class Guidance extends CreativeBrief {
         if (reply.turnId !== active.turnId || this.live !== active) throw new Error('Turn changed')
       }
       staged?.accept()
+      this.seen.add(input.requestId)
       this.store.log({
         role: 'user',
         text: input.prompt,

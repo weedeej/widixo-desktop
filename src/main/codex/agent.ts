@@ -9,12 +9,14 @@ import { timelineForAssistant } from '@widixo/core/shared/editor-tools'
 import {
   HttpRequestGuard,
   RepeatedHttpRequest,
+  executeWithPublicAddress,
   httpErrorDetail,
   httpFailure,
   httpGuidance,
   httpMessages,
 } from '@widixo/core/shared/http-request'
 import { briefTool, readOnlyTurn, type Guidance } from './guidance'
+import { MediaSignInRequired, userMediaLinks } from '@widixo/core/assistant/media-replacement'
 import { estimateTokens } from '@widixo/core/assistant/dialogue'
 import { agentTools } from './subagents'
 import { instructions, extensionInstructions, briefInstructions } from './instructions'
@@ -24,7 +26,8 @@ import { dynamicTools, mediaSummary, type Tools, type Result } from '../tools'
 import { inspectFrames } from '../perception'
 import { workshopTools } from '../workshop/tools'
 import { referenceTools } from '../workshop/references'
-import { skillReference, skillReferenceTool } from '../extensions/skill-reference'
+import { toolDefinitions } from '@widixo/core/shared/editor-tools'
+import { skillTools, useSkill } from '../extensions/skill-reference'
 import { mentionedTool, openExtensionTool } from '../extensions/updates'
 import { MediaLinks } from '../extensions/media-links'
 import type { Event, Provider, Tokens } from '@widixo/core/shared/bridge'
@@ -130,6 +133,7 @@ export async function assist(
       signal,
       tools.extractOnly,
     )
+    tools.reviewedRange = mediaAccess.reviewedRange.bind(mediaAccess)
     const observeWindow = (tokens: number) => capabilities?.observeWindow(mediaAccess.model, tokens)
     const overrides: Record<string, boolean> = {}
     for (const group of ['plugins', 'mcp_servers']) {
@@ -183,7 +187,7 @@ export async function assist(
       dynamicTools: [
         ...actions.definitions,
         readResultTool,
-        ...(updates || extensions?.guides.some((guide) => guide.references) ? [skillReferenceTool] : []),
+        ...(updates || extensions?.guides.length ? toolDefinitions(skillTools) : []),
         ...(updates ? [mentionedTool] : []),
         ...(updates ? [openExtensionTool] : []),
         ...external,
@@ -387,7 +391,7 @@ export async function assist(
         tool === 'find_tools' ||
         tool === briefTool.name ||
         tool === openExtensionTool.name ||
-        tool === skillReferenceTool.name ||
+        Object.hasOwn(skillTools, tool) ||
         tool === 'read_result'
       const exporting = tool === 'render_final' || tool === 'export_otio'
       const reportProgress = (fraction?: number) =>
@@ -415,6 +419,10 @@ export async function assist(
           // Local catalog queries never expose their text or metadata in activity history.
           store.log({ role: 'tool', text: label })
           return { success: true, contentItems: [{ type: 'inputText', text: results.format(data) }] }
+        }
+        if (tool === 'save_template' && guidance) {
+          args = await guidance.completeTemplate(args, tools.production.project, signal, emit)
+          signal.throwIfAborted()
         }
         if (tool === briefTool.name && guidance) {
           const answers = await guidance.requestBrief(args, signal, emit)
@@ -469,6 +477,25 @@ export async function assist(
           })
           return { success: true, contentItems: [{ type: 'inputText', text: results.format(data) }] }
         }
+        if (Object.hasOwn(skillTools, tool)) {
+          const result = await useSkill(
+            updates?.runtime ?? extensions?.runtime,
+            [...(updates?.guides ?? []), ...(extensions?.guides ?? [])],
+            tool,
+            args,
+            signal,
+          )
+          store.log({ role: 'tool', text: label })
+          return {
+            success: true,
+            contentItems: [
+              { type: 'inputText', text: results.format(result.data) },
+              ...(mediaAccess.vision
+                ? (result.images ?? []).map((imageUrl) => ({ type: 'inputImage', imageUrl }))
+                : []),
+            ],
+          }
+        }
         if (external || liveTool) {
           const call = liveTool
             ? guidance?.updates?.resolve(args)
@@ -491,9 +518,17 @@ export async function assist(
             ],
           }
         }
+        const isUserLink = (url: unknown): url is string =>
+          typeof url === 'string' &&
+          store.messages.some((m) => m.role === 'user' && userMediaLinks(m.text).has(url))
         if (tool === 'http_request') {
-          const { data } = await http.execute(args, () =>
-            tools.execute({ tool, args }, signal, reportProgress),
+          const { data } = await executeWithPublicAddress(
+            http,
+            args,
+            (request) => tools.execute({ tool, args: request }, signal, reportProgress),
+            guidance && isUserLink(args.url)
+              ? (url, run) => guidance.mediaReplacement.run(url, run, signal, emit, 'web')
+              : undefined,
           )
           signal.throwIfAborted()
           const detail = httpFailure(data)
@@ -501,18 +536,16 @@ export async function assist(
           store.log({ role: success ? 'tool' : 'error', text: label, detail })
           return { success, contentItems: [{ type: 'inputText', text: results.format(data) }] }
         }
+        let userMediaUrl: string | undefined
         if (tool === 'import_url') {
           const { handle, url } = args
           if (typeof handle === 'string' && url === undefined) {
             const resolved = mediaLinks.resolve(handle)
             if (!resolved) throw new Error('Use a mediaLinks handle from this edit.')
             args = { url: resolved, name: args.name }
-          } else if (
-            typeof url !== 'string' ||
-            !store.messages.some((m) => m.role === 'user' && m.text.includes(url))
-          ) {
+          } else if (handle !== undefined || !isUserLink(url)) {
             throw new Error('Use the user’s exact link or a mediaLinks handle from this edit.')
-          }
+          } else userMediaUrl = url
         }
         // Keep the previous name and time for the activity view, even if the
         // action removes the clip. This annotation is local to the chat log.
@@ -528,15 +561,15 @@ export async function assist(
           start: before.start,
         }
         const result: Result =
-          tool === skillReferenceTool.name
-            ? {
-                data: skillReference(
-                  [...(guidance?.updates?.guides ?? []), ...(extensions?.guides ?? [])],
-                  args,
-                ),
-              }
-            : tool === 'read_result'
-              ? { data: results.read(args), images: undefined, file: undefined }
+          tool === 'read_result'
+            ? { data: results.read(args), images: undefined, file: undefined }
+            : userMediaUrl && guidance
+              ? await guidance.mediaReplacement.run(
+                  userMediaUrl,
+                  (url) => tools.execute({ tool, args: { ...args, url } }, signal, reportProgress),
+                  signal,
+                  emit,
+                )
               : await tools.execute({ tool, args }, signal, reportProgress)
         const contentItems: unknown[] = [{ type: 'inputText', text: results.format(result.data) }]
         for (const file of mediaAccess.vision ? (result.images ?? []) : [])
@@ -604,9 +637,11 @@ export async function assist(
           }
         }
         const text =
-          tool === 'inspect_audio'
-            ? 'Audio unavailable for this range. Try transcribe or music_map.'
-            : String(error).slice(0, 1600)
+          error instanceof MediaSignInRequired
+            ? 'The tool link was rejected. Get a fresh link without repeating paid generation.'
+            : tool === 'inspect_audio'
+              ? 'Audio unavailable for this range. Try transcribe or music_map.'
+              : String(error).slice(0, 1600)
         if (!signal.aborted)
           store.log({ role: 'error', text: label, detail: privateTask ? 'Task failed' : text })
         const reason =

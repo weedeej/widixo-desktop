@@ -234,6 +234,71 @@ test('creative rules with source references cross project boundaries and the edi
   )
 })
 
+test('a soundtrack rule survives reuse while each project cuts to its selected music', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'cl-soundtrack-'))
+  t.after(() => rm(root, { force: true, recursive: true }))
+  const store = new Store(root)
+  const track = (id: string, beat: number): Media => ({
+    ...photo,
+    context: undefined,
+    id,
+    name: id + '.wav',
+    path: id + '.wav',
+    kind: 'audio',
+    duration: 6,
+    hasAudio: true,
+    music: {
+      analysis: 'recording',
+      bpm: 120,
+      confidence: 1,
+      beats: [0, 0.5, beat, 1.5],
+      downbeats: [0],
+      sections: [],
+      energy: [],
+    },
+  })
+  const original = track('opening-theme', 1.1)
+  const alternate = track('alternate', 0.9)
+  store.putMedia([original, { ...photo, transcript: [{ start: 0, end: 1, text: 'Private dialogue' }] }])
+  const sound = 'Cut to the beat of opening-theme.wav from https://youtu.be/abcdefghijk when available.'
+  const templateId = store.saveDirection({
+    name: 'Musical opening',
+    direction: { ...candid.direction, sound },
+  })
+  const privateDetails = /private-photo|portrait-183|Private dialogue|Private note/
+  assert.doesNotMatch(JSON.stringify(store.directions), privateDetails)
+  for (const music of [original, alternate]) {
+    store.create(music.id)
+    const image = {
+      ...photo,
+      context: undefined,
+      id: 'landscape',
+      name: 'landscape.png',
+      path: 'landscape.png',
+    }
+    store.putMedia([image, music])
+    const mediaIds = [image.id, music.id]
+    assert.deepEqual(
+      store.project.media.map((m) => m.id),
+      mediaIds,
+    )
+    const tools = new Tools(store, { templateId, version: 1, mediaIds })
+    const shot = { ...moment, mediaId: image.id, reason: 'Establish the setting' }
+    const plan = (mediaId: string) =>
+      tools.production.plan({
+        shots: [{ ...shot, endOn: 'beat' }, shot],
+        music: { mediaId },
+      })
+    if (music === alternate) assert.throws(() => plan(original.id), /available soundtrack/)
+    plan(music.id)
+    const draft = store.story!
+    assert.equal(draft.timeline.direction?.sound, sound)
+    assert.equal(draft.timeline.clips[0].duration, music.music!.beats[2])
+    assert.equal(draft.timeline.clips.find((c) => c.track === 'audio')?.mediaId, music.id)
+    assert.doesNotMatch(JSON.stringify(draft), privateDetails)
+  }
+})
+
 test('storyboard isolates revisions, locks favorite scenes and protects nested media from deletion', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'cl-plan-'))
   t.after(() => rm(root, { force: true, recursive: true }))

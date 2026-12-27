@@ -6,6 +6,7 @@ import { createServer, type IncomingHttpHeaders } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { inspectNative } from '@widixo/core/assistant/api/analysis'
+import { apiSession, type BrokerRequest } from '@widixo/core/assistant/api/session'
 import { requestBytes } from '@widixo/core/assistant/api/model-context'
 import { mediaRequest } from '@widixo/core/assistant/api/media-protocol'
 import { detectCapabilities } from '@widixo/core/shared/capabilities'
@@ -14,6 +15,7 @@ import { run } from '../process'
 import { probeMedia } from '../perception'
 import { desktopDecoder } from './api-media'
 import { ApiDesktopTools } from './api-edit'
+import { DesktopProviders } from './providers'
 import { AccountClient } from './client'
 
 async function fixture(t: TestContext) {
@@ -44,6 +46,78 @@ async function fixture(t: TestContext) {
   store.putMedia([media])
   return { store, media, dir, signal: new AbortController().signal }
 }
+
+test('Desktop reloads account sharing and sends originals only for an authorized model', async (t) => {
+  const { media, dir, signal } = await fixture(t)
+  const apiId = crypto.randomUUID()
+  const astra = 'gpt-6.3-astra'
+  const enabled = { vision: true, audio: true, originals: true }
+  const disabled = { vision: false, audio: false, originals: false }
+  const legacy = { vision: true, audio: true }
+  const first = new DesktopProviders(dir, async () => ({ provider: { apiId, connected: true } }))
+  await first.command('cloud_use', { id: apiId }, false, () => {})
+  first.close()
+
+  async function inspect(flags: typeof legacy & { originals?: boolean }, model: string) {
+    const connectionId = crypto.randomUUID()
+    const transfers: string[] = []
+    const request: BrokerRequest = async (path, body) => {
+      assert.equal(body.providerId, apiId)
+      if (path === '/provider')
+        return {
+          ...flags,
+          connectionId,
+          hostedVideoBytes: requestBytes,
+          provider: {
+            apiId,
+            connected: true,
+            activeModel: model,
+            models: [model],
+            capabilities: {
+              [model]: detectCapabilities({ model, baseUrl: 'https://api.openai.com/v1' }),
+            },
+          },
+        }
+      assert.equal(body.model, model)
+      assert.equal(body.connectionId, connectionId)
+      transfers.push(path)
+      if (path === '/analysis/original') {
+        assert.ok(body.original instanceof Blob)
+        assert.deepEqual(Buffer.from(await body.original.arrayBuffer()), await readFile(media.path))
+      } else {
+        assert.equal(body.kind, 'video')
+        assert.equal(body.original, undefined)
+      }
+      return { state: 'done', sampled: true, text: 'Pattern', times: [0] }
+    }
+    const reopened = new DesktopProviders(dir, request)
+    t.after(() => reopened.close())
+    assert.ok(reopened.id)
+    const { analysis } = await apiSession(
+      reopened.id,
+      reopened.request,
+      signal,
+      () => {},
+      async (item) => desktopDecoder(item, signal),
+    )
+    assert.ok(analysis)
+    await inspectNative(
+      analysis,
+      media,
+      { sourceIn: 0, duration: 1 },
+      false,
+      signal,
+      () => {},
+      () => {},
+    )
+    return transfers
+  }
+
+  assert.deepEqual(await inspect(enabled, astra), ['/analysis/original'])
+  assert.deepEqual(await inspect(disabled, astra), [])
+  assert.deepEqual(await inspect(legacy, astra), ['/analysis'])
+  assert.deepEqual(await inspect(enabled, 'gpt-4o'), [])
+})
 
 test('Desktop responds to Astra client video reads with requested local samples and no original paths, metadata or disabled audio', async (t) => {
   const { media, signal } = await fixture(t)

@@ -8,19 +8,30 @@ import { skillBytes } from '@widixo/core/shared/extensions'
 export const skillLimit = skillBytes
 const missing = 'Install Node.js with npm and npx on the desktop, then restart Widixo.'
 
-export async function readMarkdown(path: string, limit = skillLimit) {
+async function readBytes(path: string, limit: number) {
   if (!(await lstat(path)).isFile()) throw new Error('Choose a regular Markdown file, without a link.')
   const handle = await open(path, 'r')
   try {
     const { size } = await handle.stat()
-    if (size > limit) throw new Error('Keep each skill under 64 KiB.')
+    if (size > limit)
+      throw new Error(
+        limit === skillLimit ? 'Keep each skill under 64 KiB.' : 'Skill package is too large.',
+      )
     const data = Buffer.alloc(size)
     const { bytesRead } = await handle.read(data, 0, size, 0)
     if (bytesRead !== size) throw new Error('The skill changed while opening. Try again.')
-    return new TextDecoder('utf-8', { fatal: true }).decode(data).replaceAll('\r\n', '\n')
+    return data
   } finally {
     await handle.close()
   }
+}
+
+function markdown(data: Buffer) {
+  return new TextDecoder('utf-8', { fatal: true }).decode(data).replaceAll('\r\n', '\n')
+}
+
+export async function readMarkdown(path: string, limit = skillLimit) {
+  return markdown(await readBytes(path, limit))
 }
 
 // npx uses npm exec internally. Only accept a single source and an optional
@@ -146,10 +157,59 @@ async function install(cwd: string, parameters: string[], signal: AbortSignal) {
   })
 }
 
-export type PackageSkill = { folder: string; text: string; references: Record<string, string> }
+export type PackageSkill = {
+  folder: string
+  text: string
+  references: Record<string, string>
+  files?: Map<string, Buffer>
+}
 
-// Only text references become addressable. Drop hooks, executable files,
-// symlinks, hidden paths and unrelated binary assets.
+const packageLimit = 24 * 1024 ** 2
+
+function checkPath(path: string) {
+  const parts = path.split('/')
+  if (
+    path.length > 260 ||
+    parts.length > 7 ||
+    parts.some(
+      (part) =>
+        !part ||
+        /[\p{C}:\\<>"|?*]|[. ]$/u.test(part) ||
+        /^(con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³]) *(?:\.|$)/i.test(part),
+    )
+  )
+    throw new Error('Unsupported skill package path.')
+}
+
+// The archive is inert and never unpacked into the profile. Validate again
+// before exposing paths to the program runner.
+export function unpackSkill(raw: string) {
+  const entries: unknown = JSON.parse(raw)
+  if (!Array.isArray(entries) || entries.length > 1500) throw new Error('Invalid skill archive.')
+  const files = new Map<string, Buffer>()
+  const names = new Set<string>()
+  let total = 0
+  for (const entry of entries) {
+    if (
+      !Array.isArray(entry) ||
+      entry.length !== 2 ||
+      typeof entry[0] !== 'string' ||
+      typeof entry[1] !== 'string'
+    )
+      throw new Error('Invalid skill file.')
+    const [path, value] = entry
+    checkPath(path)
+    const bytes = Buffer.from(value, 'base64')
+    total += bytes.length
+    if (total > packageLimit || names.has(path.toUpperCase()) || bytes.toString('base64') !== value)
+      throw new Error('Invalid skill package contents.')
+    names.add(path.toUpperCase())
+    files.set(path, bytes)
+  }
+  if (!files.has('SKILL.md')) throw new Error('Missing SKILL.md.')
+  return files
+}
+
 export async function readPackage(cwd: string, signal: AbortSignal) {
   const root = join(cwd, '.agents', 'skills')
   for (const path of [join(cwd, '.agents'), root]) {
@@ -166,34 +226,53 @@ export async function readPackage(cwd: string, signal: AbortSignal) {
   for (const entry of folders) {
     signal.throwIfAborted()
     const directory = join(root, entry.name)
-    const text = await readMarkdown(join(directory, 'SKILL.md')).catch(() => undefined)
-    if (!text) continue
+    const guide = await readBytes(join(directory, 'SKILL.md'), skillLimit).catch(() => undefined)
+    if (!guide?.length) continue
+    let text: string
+    try {
+      text = markdown(guide)
+    } catch {
+      continue
+    }
+    total += guide.length
+    if (total > packageLimit) throw new Error('Skill package is too large.')
+    const files = new Map([['SKILL.md', guide]])
     const references: Record<string, string> = {}
-    let files = 0
+    let count = 0
     let size = 0
-    async function scan(prefix: string, depth: number) {
+    async function scan(prefix: string) {
       for (const file of await readdir(join(directory, prefix), { withFileTypes: true })) {
         signal.throwIfAborted()
-        if (++files > 1500 || size > 2 * 1024 ** 2)
-          throw new Error('Skill references are too large. Choose a smaller package.')
-        if (file.name.startsWith('.') || /[\p{C}:\\]/u.test(file.name)) continue
+        if (++count > 1500) throw new Error('Too many files in skill package.')
+        if (file.isSymbolicLink()) continue
         const name = prefix + file.name
-        if (name.length > 260) continue
-        if (file.isDirectory() && depth < 6) await scan(name + '/', depth + 1)
-        else if (file.isFile() && name.toLowerCase() !== 'skill.md' && /\.(md|mdx|txt)$/i.test(name)) {
-          const content = await readMarkdown(join(directory, name), 512 * 1024).catch(() => undefined)
-          if (content && !content.includes('\0')) {
-            size += Buffer.byteLength(content)
-            references[name] = content
-          }
+        checkPath(name)
+        if (file.isDirectory()) {
+          await scan(name + '/')
+          continue
+        }
+        if (!file.isFile() || name.toLowerCase() === 'skill.md') continue
+        const bytes = await readBytes(join(directory, name), packageLimit - total)
+        total += bytes.length
+        files.set(name, bytes)
+        if (/(^|\/)\./.test(name) || !/\.(md|mdx|txt)$/i.test(name) || bytes.length > 512 * 1024)
+          continue
+        let content: string
+        try {
+          content = markdown(bytes)
+        } catch {
+          continue // Binary data is still available to the installed program.
+        }
+        if (content && !content.includes('\0')) {
+          size += Buffer.byteLength(content)
+          if (size > 2 * 1024 ** 2)
+            throw new Error('Skill references are too large. Choose a smaller package.')
+          references[name] = content
         }
       }
     }
-    await scan('', 0)
-    total += size + Buffer.byteLength(text)
-    if (total > 24 * 1024 ** 2 || size > 2 * 1024 ** 2)
-      throw new Error('Skill references are too large. Choose a smaller package.')
-    skills.push({ folder: entry.name, text, references })
+    await scan('')
+    skills.push({ folder: entry.name, text, references, files })
   }
   if (!skills.length)
     throw new Error('No readable SKILL.md files under 64 KiB were found in this package.')

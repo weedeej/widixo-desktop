@@ -267,3 +267,15 @@ test('OAuth verifies the issuer, handles denial, and closes its loopback receive
   await assert.rejects(fetch(audit.redirect), /fetch failed/)
   assert.deepEqual(await stopped.details(), [])
 })
+
+test('many custom headers survive reopening and are sent to the server', async (t) => {
+  const { audit, config, root, vault, signal, launch } = await fixture(t)
+  audit.protected = false
+  const headers = Array.from({ length: 24 }, (_, i) => ({ name: 'X-Field-' + i, value: 'test-value' }))
+  headers.push({ name: 'X-Library-Key', value: 'last-secret' })
+  const server = await new ServerLibrary(root, vault, launch).connect({ ...config, headers }, signal)
+  const reopened = new ServerLibrary(root, vault, launch)
+  audit.headers.length = 0
+  assert.equal((await reopened.refresh(server.id, signal)).headerCount, headers.length)
+  assert.equal(audit.headers.at(-1), 'last-secret')
+})

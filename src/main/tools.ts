@@ -15,11 +15,11 @@ import { acceptStory, lockScene } from './production'
 import { toOtio } from '@widixo/core/shared/edit/otio'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { durationOf, type Command, type Media, type Project } from '@widixo/core/shared/model'
+import { currentMusic, durationOf, type Command, type Media, type Project } from '@widixo/core/shared/model'
 import { analyzeMusic, analyzeMotion, detectScenes, transcribe, inspectFrames } from './perception'
 import { render } from './render'
 import { generateMusic } from './music/generate'
-import { trackObject } from './perception/tracking'
+import { codexTrackingTool, trackObject, type ReadTrack } from './perception/tracking'
 import type { Store } from './store'
 import { discover, discoveryTools, type MomentPage } from './perception/discovery'
 import { SourceContext } from './perception/context'
@@ -40,7 +40,6 @@ const desktop: typeof import('./desktop-tools') | undefined =
 
 const id = z.string().min(1)
 const source = { mediaId: id }
-const region = z.number().min(0).max(1)
 const range = { time: z.number().nonnegative().optional(), duration: z.number().positive().optional() }
 const catalog: ToolCatalog = {
   ...desktop?.assistantTools,
@@ -49,18 +48,7 @@ const catalog: ToolCatalog = {
   ...templateTools,
   detect_scenes: tool('Detect visual cuts in source seconds.', source),
   analyze_motion: tool('Measure visual motion over time.', source),
-  track_object: tool(
-    'Track a distinctive patch for up to 30s. Use normalized 0–1 coordinates from top left. Returns source timestamps and confidence.',
-    {
-      ...source,
-      time: z.number().nonnegative(),
-      duration: z.number().positive().max(30),
-      x: region,
-      y: region,
-      width: region,
-      height: region,
-    },
-  ),
+  track_object: codexTrackingTool,
   transcribe: tool('Get time-coded speech with a locally configured Whisper model.', source),
   render_preview: tool('Render a review MP4 and see its storyboard.', range),
   render_final: tool('Save a full resolution MP4 to the local exports folder. Only on user request.'),
@@ -93,6 +81,19 @@ export class Tools {
     return this.workers
   }
   context?: SourceContext
+  reviewedRange?: (media: Media, time: number, duration: number) => Promise<boolean>
+  processing?: () => void
+  protected readTrack(args: Record<string, any>): ReadTrack | undefined {
+    const { context, reviewedRange } = this
+    if (!context || !reviewedRange || !args.track) return
+    return async (media, { time, duration }) => {
+      if (!(await reviewedRange(media, time, duration))) return
+      return {
+        observation: { track: args.track, lostAt: args.lostAt },
+        delivered: (times) => context.hasDelivered(media.id, times),
+      }
+    }
+  }
   libraries: LibraryItem[] = []
   readonly production: Production
   constructor(
@@ -212,6 +213,8 @@ export class Tools {
             this.media(a.mediaId),
             { time: a.time, duration: a.duration, x: a.x, y: a.y, width: a.width, height: a.height },
             signal,
+            this.readTrack(a),
+            this.processing,
           ),
         }
       case 'detect_beats':
@@ -235,8 +238,9 @@ export class Tools {
           transcript: transcribe,
           music: analyzeMusic,
         }[field]
-        const value = m[field] ?? (await run(m, signal))
-        if (!m[field]) store.putMedia([{ ...m, [field]: value }])
+        const cached = field === 'music' ? currentMusic(m) : m[field]
+        const value = cached ?? (await run(m, signal))
+        if (m[field] !== value) store.putMedia([{ ...m, [field]: value }])
         const music = this.media(m.id).music
         return {
           data:

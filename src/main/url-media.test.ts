@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict'
 import dns from 'node:dns'
-import { EventEmitter } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import https from 'node:https'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { test, type TestContext } from 'node:test'
+import type { BrowserWindow } from 'electron'
+import type { Event } from '@widixo/core/shared/bridge'
+import { MediaSignInRequired } from '@widixo/core/assistant/media-replacement'
+import { Controller } from './controller'
+import { Guidance } from './codex/guidance'
 import { run } from './process'
 import { Store } from './store'
 import { downloadMedia } from './url-media'
@@ -107,19 +112,7 @@ test('signed HTTPS redirects preserve exact query bytes and import extensionless
   assert.equal(store.project.media.length, 0)
 })
 
-test('an MCP narration result can be imported and edited without sharing its signed link', async (t) => {
-  const audio = await run('ffmpeg', [
-    '-v',
-    'error',
-    '-f',
-    'lavfi',
-    '-i',
-    'sine=d=0.5',
-    '-f',
-    'mp3',
-    'pipe:1',
-  ])
-  const { root, store, requests } = await fixture(t, () => ({ body: [audio] }))
+async function speechTool(t: TestContext, root: string) {
   const signal = t.signal
   const server = join(root, 'speech.cjs')
   await writeFile(
@@ -155,6 +148,77 @@ test('an MCP narration result can be imported and edited without sharing its sig
   const cwd = join(root, 'assistant')
   await mkdir(cwd)
   process.env.CUTLINE_CODEX = process.execPath
+  return { cwd, mcp }
+}
+
+test('a tool handle never requests user input even for the same signed URL', async (t) => {
+  const { root, store, requests } = await fixture(t, () => ({ status: 401 }))
+  const { cwd, mcp } = await speechTool(t, root)
+  await writeFile(
+    join(cwd, 'app-server'),
+    `
+    const send = packet => console.log(JSON.stringify(packet))
+    const call = (id,tool,args) => send({id,method:'item/tool/call',params:{tool,arguments:args}})
+    let handle
+    require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+      const {id,method,result} = JSON.parse(line)
+      if (id === undefined) return
+      const reply = result => send({id,result})
+      if (method === 'config/read') return reply({config:{}})
+      if (method === 'thread/start') return reply({thread:{id:'thread'}})
+      if (method === 'turn/start') {
+        reply({turn:{id:'edit'}})
+        return call('speech','ext_0_narrate',{})
+      }
+      if (id === 'speech') {
+        handle = JSON.parse(result.contentItems[0].text).mediaLinks[0].handle
+        return call('find','find_tools',{query:'import_url'})
+      }
+      if (id === 'find') return call('import','run_tool',{name:'import_url',arguments:{handle}})
+      if (id === 'import') {
+        if (result.success || !result.contentItems[0].text.includes('fresh link')) process.exit(4)
+        return send({method:'turn/completed',params:{turn:{status:'completed'}}})
+      }
+      reply({})
+    })
+  `,
+  )
+  try {
+    await assist(
+      new Tools(store),
+      'Import @speech ' + signed,
+      t.signal,
+      (event) => {
+        if (event.type === 'progress') assert.equal(event.value?.mediaLink, undefined)
+      },
+      {},
+      undefined,
+      undefined,
+      { mcp, guides: [], references: [] },
+      new Guidance(store),
+    )
+  } finally {
+    await mcp.close()
+  }
+  assert.deepEqual(requests, [signed])
+  assert.equal(store.project.media.length, 0)
+})
+
+test('an MCP narration result can be imported and edited without sharing its signed link', async (t) => {
+  const audio = await run('ffmpeg', [
+    '-v',
+    'error',
+    '-f',
+    'lavfi',
+    '-i',
+    'sine=d=0.5',
+    '-f',
+    'mp3',
+    'pipe:1',
+  ])
+  const { root, store, requests } = await fixture(t, () => ({ body: [audio] }))
+  const signal = t.signal
+  const { cwd, mcp } = await speechTool(t, root)
   await writeFile(
     join(cwd, 'app-server'),
     `
@@ -331,4 +395,103 @@ test('bad status, oversized, incomplete, cancelled and playlist responses leave 
     },
   )
   assert.deepEqual(await files(), [])
+})
+
+test('only sign-in challenges request a replacement', async (t) => {
+  const { store } = await fixture(t, (url) =>
+    url.pathname === '/challenge'
+      ? { status: 403, headers: { 'www-authenticate': 'Bearer' } }
+      : { status: 503 },
+  )
+  const download = (path: string) => downloadMedia(new URL(path, signed).href, store, t.signal, () => {})
+  await assert.rejects(download('/challenge'), MediaSignInRequired)
+  await assert.rejects(
+    download('/unavailable'),
+    (error) => error instanceof Error && !(error instanceof MediaSignInRequired),
+  )
+})
+
+test('Codex resumes the same import after a public reply and rejects stopped or stale replies', async (t) => {
+  const audio = await run('ffmpeg', [
+    '-v',
+    'error',
+    '-f',
+    'lavfi',
+    '-i',
+    'sine=d=0.5',
+    '-f',
+    'mp3',
+    'pipe:1',
+  ])
+  const { store, requests } = await fixture(t, (url) =>
+    url.href === signed ? { status: 401 } : { body: [audio] },
+  )
+  const events = new EventEmitter()
+  const controller = new Controller(store, {
+    isDestroyed: () => false,
+    webContents: {
+      send(_channel: string, event: Event) {
+        if (event.type === 'progress' && event.value?.mediaLink)
+          events.emit('link', event.value.mediaLink.id)
+      },
+    },
+  } as BrowserWindow)
+  const previous = process.env.CUTLINE_CODEX
+  t.after(() => {
+    controller.dispose()
+    if (previous === undefined) delete process.env.CUTLINE_CODEX
+    else process.env.CUTLINE_CODEX = previous
+  })
+  process.env.CUTLINE_CODEX = process.execPath
+  const dir = join(store.root, 'assistant')
+  await mkdir(dir, { recursive: true })
+  await writeFile(
+    join(dir, 'app-server'),
+    `
+    const send = packet => console.log(JSON.stringify(packet))
+    const call = (id,tool,args) => send({id,method:'item/tool/call',params:{tool,arguments:args}})
+    require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+      const {id,method,result} = JSON.parse(line)
+      if (line.includes('token=b')) process.exit(3)
+      if (id === undefined) return
+      const reply = result => send({id,result})
+      if (method === 'config/read') return reply({config:{}})
+      if (method === 'thread/start') return reply({thread:{id:'thread'}})
+      if (method === 'turn/start') {
+        reply({turn:{id:'edit'}})
+        return call('find','find_tools',{query:'import_url'})
+      }
+      if (id === 'find') return call('import','run_tool',{name:'import_url',arguments:{url:${JSON.stringify(signed)},name:'Intro'}})
+      if (id === 'import') {
+        if (!result.success || !JSON.parse(result.contentItems[0].text).mediaId) process.exit(4)
+        send({method:'item/completed',params:{item:{type:'agentMessage',text:'Imported'}}})
+        return send({method:'turn/completed',params:{turn:{status:'completed'}}})
+      }
+      reply({})
+    })
+  `,
+  )
+  await controller.command('host_access', { mode: 'ask' })
+  async function start() {
+    const prompt = once(events, 'link')
+    const turn = controller.command('assist', { prompt: 'Import ' + signed })
+    const [id] = await Promise.race([prompt, turn.then(() => assert.fail(store.messages.at(-1)?.text))])
+    return { id, turn }
+  }
+  const stopped = await start()
+  await controller.command('cancel', {})
+  await stopped.turn
+  const answer = (id: string) => controller.command('answer_media_link', { id, url: destination })
+  await assert.rejects(answer(stopped.id))
+  const next = await start()
+  await assert.rejects(answer(stopped.id))
+  await answer(next.id)
+  await next.turn
+  assert.deepEqual(requests, [signed, signed, destination])
+  assert.equal(store.messages.at(-1)?.text, 'Imported')
+  assert.deepEqual(
+    store.project.media.map((m) => m.name),
+    ['Intro.mp3'],
+  )
+  assert.doesNotMatch(JSON.stringify(store.snapshot), /token=b/)
 })

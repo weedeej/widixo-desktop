@@ -9,6 +9,7 @@ import { test, type TestContext } from 'node:test'
 import type { HostApproval } from '@widixo/core/shared/bridge'
 import { ApiDesktopTools } from './accounts/api-edit'
 import { assist } from './codex/agent'
+import { Guidance } from './codex/guidance'
 import { Store } from './store'
 import { dynamicTools, Tools } from './tools'
 import { HostApprovals } from './workshop/approvals'
@@ -265,6 +266,58 @@ async function codex(t: TestContext, store: Store, args: object, scenario: strin
   const tools = new Tools(store)
   tools.confirmHost = async () => true
   return tools
+}
+
+for (const source of ['user', 'tool'] as const) {
+  test(`Codex handles a sign-in challenge for a ${source} URL and continues the turn`, async (t) => {
+    const { store, command, received } = await fixture(t, 401)
+    const { url } = command.args
+    const prompt = 'Rename the project and send the webhook ' + (source === 'user' ? url : 'from the tool result')
+    store.log({ role: 'user', text: prompt })
+    if (source === 'tool') store.log({ role: 'tool', text: url })
+    const tools = await codex(
+      t,
+      store,
+      command.args,
+      `
+      if (method === 'turn/start') post('send')
+      if (id === 'send') {
+        if (result.success) return finish('Unexpected HTTP success.')
+        send({id:'next',method:'item/tool/call',params:{tool:'rename_project',arguments:{name:'Continued'}}})
+      }
+      if (id === 'next') finish()
+    `,
+    )
+    const guidance = new Guidance(store)
+    const reviews: string[] = []
+    const replacement = 'https://other.example.test/public'
+    tools.confirmHost = async ({ detail }) => {
+      reviews.push(detail)
+      return detail.includes(url)
+    }
+    const prompts: string[] = []
+    await assist(
+      tools,
+      prompt,
+      t.signal,
+      (event) => {
+        if (event.type !== 'progress' || !event.value?.mediaLink) return
+        const { id, kind } = event.value.mediaLink
+        prompts.push(String(kind))
+        guidance.mediaReplacement.answer({ id, url: replacement })
+      },
+      {},
+      undefined,
+      undefined,
+      undefined,
+      guidance,
+    )
+    assert.deepEqual(prompts, source === 'user' ? ['web'] : [])
+    assert.equal(reviews.length, source === 'user' ? 2 : 1)
+    if (source === 'user') assert.ok(reviews[1].includes(replacement))
+    assert.equal(received.length, 1)
+    assert.equal(new Store(store.root).project.name, 'Continued')
+  })
 }
 
 test('Codex can read an approved HTTP result without putting the request or response in activity history', async (t) => {

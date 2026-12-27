@@ -151,8 +151,7 @@ export async function manageExtension(
     } else if (tool === 'server_allow' || (tool === 'server_enable' && a.enabled === true)) {
       if (tool === 'server_allow' && server.reviewId !== a.reviewId)
         throw new Error('This server changed. Review its tools again.')
-      const selected =
-        tool === 'server_allow' ? z.array(z.string()).max(48).parse(a.allowed) : server.allowed
+      const selected = tool === 'server_allow' ? z.array(z.string()).parse(a.allowed) : server.allowed
       if (selected.some((item) => !server.tools.some((t) => t.name === item)))
         throw new Error('Review the available tools again.')
       if (selected.length)

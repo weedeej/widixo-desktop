@@ -80,6 +80,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     'video_understanding.get_metadata':{}, 'video_understanding.video_view':{}
   }}]})
   if(method==='thread/start'){
+    if(editor && /prefer your native video/i.test(params.baseInstructions)) audit('prefer video')
     if(params.config['mcp_servers.outside.enabled']!==false) audit('leak')
     audioTool=params.dynamicTools?.some(t=>t.name==='inspect_audio')
     return reply({thread:{id:editor?'edit':'media'}})
@@ -107,6 +108,8 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   }
   if(id==='ranges'){
     const parts=result.contentItems
+    const times=JSON.parse(parts[0].text).suggestedInspectFrameTimes
+    if(times)audit('times '+JSON.stringify(times))
     audit(JSON.stringify({audioTool,frames:parts.some(p=>p.imageUrl?.startsWith('data:image/jpeg;')),
       plugin:parts.some(p=>p.imageUrl?.startsWith('data:image/png;')),
       audio:parts.some(p=>p.audioUrl?.startsWith('data:audio/wav;'))}))
@@ -121,7 +124,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 })
 `
 
-test('Codex opt-ins gate uploads and sound, prefer native video and label actual fallback', async (t) => {
+test('Codex sharing gates uploads and sound and labels the actual fallback', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'widixo-codex-media-'))
   const prior = process.env.CUTLINE_CODEX
   t.after(async () => {
@@ -165,10 +168,12 @@ test('Codex opt-ins gate uploads and sound, prefer native video and label actual
   const audit = join(cwd, 'audit')
   const runTurn = async (shareAudio: boolean, shareVideo: boolean) => {
     await writeFile(audit, '')
-    store.configure({ model, shareAudio, shareVideo })
+    new Store(root).configure({ model, shareAudio, shareVideo })
+    const saved = new Store(root)
+    const tools = new Tools(saved)
     const labels: string[] = []
     await assist(
-      new Tools(store),
+      tools,
       'Inspect the range',
       t.signal,
       (e) => {
@@ -179,36 +184,71 @@ test('Codex opt-ins gate uploads and sound, prefer native video and label actual
     const report = await readFile(audit, 'utf8')
     assert.doesNotMatch(report, /leak/)
     assert.match(report, /"(frames|plugin)":true/)
-    assert.equal(store.messages.at(-1)?.text, 'Done')
-    assert.doesNotMatch(JSON.stringify(store.messages), /sediment:|private error|data:audio/)
-    const action = store.messages.at(-2)!
+    assert.equal(saved.messages.at(-1)?.text, 'Done')
+    assert.doesNotMatch(JSON.stringify(saved.messages), /sediment:|private error|data:audio/)
+    const action = saved.messages.at(-2)!
     assert.ok(labels.includes(action.text))
-    return { report, action: action.text }
+    return { report, action: action.text, tools, saved }
   }
   const local = await runTurn(false, false)
+  assert.doesNotMatch(local.report, /prefer video/)
   assert.equal(local.action, 'Analyzing clip.mp4 via media processing')
   assert.doesNotMatch(local.report, /upload|"audio":true|"audioTool":true/)
-  const audio = await runTurn(true, false)
-  assert.equal(audio.action, 'Analyzing clip.mp4 via native')
-  assert.match(audio.report, /wav RIFF true/)
-  assert.match(audio.report, /"audio":true/)
-  assert.doesNotMatch(audio.report, /upload/)
-  const plugin = await runTurn(false, true)
+  for (const legacy of [await runTurn(true, false), await runTurn(false, true)]) {
+    assert.equal(legacy.action, 'Analyzing clip.mp4 via media processing')
+    assert.doesNotMatch(legacy.report, /upload|"audio":true|"audioTool":true/)
+  }
+  const plugin = await runTurn(true, true)
+  assert.match(plugin.report, /prefer video/)
+  assert.match(plugin.report, /wav RIFF true/)
   assert.equal(plugin.action, 'Analyzing clip.mp4 via native')
   assert.equal(plugin.report.match(/upload/g)?.length, 1)
   assert.match(plugin.report, /"plugin":true/)
   assert.match(plugin.report, /native overview/)
   assert.doesNotMatch(plugin.report, /"frames":true/)
-  assert.doesNotMatch(plugin.report, /"audio":true/)
+  assert.match(plugin.report, /"audio":true/)
   await writeFile(join(cwd, 'partial'), '')
-  const mixed = await runTurn(false, true)
+  const mixed = await runTurn(true, true)
   assert.match(mixed.report, /"frames":true/)
   assert.match(mixed.report, /"plugin":true/)
   await rm(join(cwd, 'partial'))
   await writeFile(join(cwd, 'offline'), '')
-  const fallback = await runTurn(false, true)
-  assert.equal(fallback.action, 'Analyzing clip.mp4 via media processing')
+  const fallback = await runTurn(true, true)
+  assert.equal(fallback.action, 'Analyzing clip.mp4 via native')
   assert.match(fallback.report, /view/)
   assert.match(fallback.report, /"frames":true/)
-  assert.doesNotMatch(fallback.report, /"audio":true|"plugin":true/)
+  assert.match(fallback.report, /"audio":true/)
+  assert.doesNotMatch(fallback.report, /"plugin":true/)
+
+  const times = JSON.parse(plugin.report.match(/^times (.+)$/m)![1])
+  assert.ok(times.includes(0.25))
+  const call = (tool: string, args: Record<string, unknown> = {}) =>
+    plugin.tools.execute({ tool, args }, t.signal)
+  const record = () =>
+    call('record_context', {
+      moments: [{ mediaId: 'clip', time: 0.25, event: 'Opening', observation: 'Solid red frame' }],
+    })
+  await assert.rejects(record(), /displayed sample/)
+  const frames = await call('inspect_frames', { mediaId: 'clip', times })
+  frames.delivered!()
+  const box = { x: 0.1, y: 0.2, width: 0.15, height: 0.2 }
+  const track = [0, 0.25, 0.45].map((time) => ({ ...box, time, x: box.x + time, confidence: 0.8 }))
+  assert.deepEqual(
+    (await call('track_object', { mediaId: 'clip', time: 0, duration: 0.5, ...box, track })).data,
+    { track, confidence: track.reduce((sum, p) => sum + p.confidence, 0) / track.length },
+  )
+  await record()
+  await call('draft_storyboard', {
+    templateId: 'candid',
+    story: 'Open on a wash of red.',
+    shots: [{ mediaId: 'clip', sourceIn: 0, duration: 0.5, role: 'Opening', reason: 'Set the color.' }],
+  })
+  const preview = join(root, 'preview.mp4')
+  await run('ffmpeg', ['-v', 'error', '-i', path, '-t', '0.5', preview])
+  plugin.tools.output = async () => preview
+  await call('review_storyboard')
+  assert.deepEqual(
+    plugin.saved.requireStory().context?.evidence.map((shot) => shot.time),
+    [0.25],
+  )
 })

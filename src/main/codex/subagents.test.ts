@@ -9,7 +9,7 @@ import { run } from '../process'
 import { probeMedia } from '../perception'
 import type { Tokens } from '@widixo/core/shared/bridge'
 
-test('subagents run independently, get only assigned reads, account for work and stop with the editor', async (t) => {
+test('subagents run independently, use assigned sources, account for work and stop with the editor', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'cutline-subagents-'))
   const original = process.env.CUTLINE_CODEX
   const store = new Store(root)
@@ -95,7 +95,19 @@ test('subagents run independently, get only assigned reads, account for work and
   const data = JSON.parse(shots.output)
   assert.equal(data.denied, 2)
   assert.equal(data.image, true)
-  assert.deepEqual(data.tools, ['inspect_frames', 'search_remotion', 'read_remotion'])
+  assert.deepEqual(
+    data.tools.sort(),
+    [
+      'inspect_frames',
+      'search_remotion',
+      'read_remotion',
+      'spawn_agent',
+      'wait_agent',
+      'cancel_agent',
+      'run_script',
+      'collect_job',
+    ].sort(),
+  )
   assert.equal(data.config['mcp_servers.outside.enabled'], false)
   assert.doesNotMatch(shots.output, /Private dialog|Not in assignment|cutline-subagents-/)
   assert.equal((await call('wait_agent', { agentId: b.agentId })).output, 'Written draft')

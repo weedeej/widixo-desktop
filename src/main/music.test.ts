@@ -24,6 +24,7 @@ test('the assistant can discover music generation and invalid settings leave the
     'duration',
     'intensity',
     'key',
+    'meter',
     'mode',
     'prompt',
     'seed',
@@ -34,7 +35,8 @@ test('the assistant can discover music generation and invalid settings leave the
   for (const invalid of [
     { style: 'unknown' },
     { duration: 1.99 },
-    { duration: 300.01 },
+    { meter: 0 },
+    { meter: 2.5 },
     { bpm: 59 },
     { bpm: 120.5 },
     { bpm: 181 },
@@ -58,15 +60,16 @@ test('the assistant can discover music generation and invalid settings leave the
 })
 
 test('the local prompt guides genre, mood, key, tempo and intensity without overriding controls', () => {
-  const prompt = 'Soft lo-fi in D♭ minor at 84 BPM'
+  const prompt = 'Soft lo-fi in D♭ minor at 84 BPM in 3/4'
   assert.deepEqual(musicSettings({ prompt, key: 'auto', mode: 'auto' }), {
     style: 'lofi',
     key: 'C#',
     mode: 'minor',
     intensity: 0.35,
     bpm: 84,
+    meter: 3,
   })
-  const manual = { style: 'funk', key: 'F', mode: 'major', intensity: 0, bpm: 120 } as const
+  const manual = { style: 'funk', key: 'F', mode: 'major', intensity: 0, bpm: 120, meter: 7 } as const
   assert.deepEqual(musicSettings({ prompt, ...manual }), manual)
   assert.equal(musicSettings({ prompt: 'Haunting strings in F# major' }).mode, 'major')
   assert.equal(musicSettings({ prompt: 'Uplifting and cinematic' }).key, 'D')
@@ -93,16 +96,42 @@ test('an optional prompt changes a seeded recording and the resolved settings ca
   assert.ok(!composed.audio.equals((await record({})).audio))
 })
 
+test('generate_music honors explicit controls including zero intensity over conflicting prompt cues', async (t) => {
+  const tools = await workspace(t)
+  const controls = {
+    style: 'lofi',
+    bpm: 84,
+    meter: 3,
+    key: 'D',
+    mode: 'minor',
+    intensity: 0,
+    duration: 2,
+    seed: 0,
+  }
+  async function record(prompt?: string) {
+    const { data } = await tools.execute(
+      { tool: 'generate_music', args: { ...controls, prompt } },
+      t.signal,
+    )
+    const settings = data as Record<string, unknown> & { mediaId: string }
+    for (const [key, value] of Object.entries(controls)) assert.equal(settings[key], value, key)
+    return readFile(tools.media(settings.mediaId).path)
+  }
+  const manual = await record()
+  const prompted = await record('Energetic funk in F major at 126 BPM in 4/4')
+  assert.ok(prompted.equals(manual))
+})
+
 test('a seeded score reproduces the same WAV and changing the seed changes the recording', async (t) => {
   const tools = await workspace(t)
-  async function recording(seed: number) {
-    const args = { style: 'lofi', duration: 2, seed }
+  async function recording(seed: number, meter?: number) {
+    const args = { style: 'lofi', duration: 2, seed, meter }
     const { data } = await tools.execute({ tool: 'generate_music', args }, t.signal)
     const media = tools.media((data as { mediaId: string }).mediaId)
     return readFile(media.path)
   }
   const original = await recording(0)
-  assert.ok(original.equals(await recording(0)))
+  assert.ok(original.equals(await recording(0, 4)))
   assert.ok(!original.equals(await recording(2147483647)))
 })
 
@@ -113,6 +142,7 @@ test('a generated soundtrack keeps its waveform and exact beat grid when reopene
     style: 'funk',
     duration: 3.1,
     bpm: 96,
+    meter: 4,
     key: 'F#',
     mode: 'minor',
     intensity: 0.7,
@@ -157,6 +187,38 @@ test('a generated soundtrack keeps its waveform and exact beat grid when reopene
   assert.equal(after.score, 1)
 })
 
+test('a long timeline gets a full-length score with audible accents on its saved five-beat grid', async (t) => {
+  const tools = await workspace(t)
+  const duration = 301
+  await tools.execute({ tool: 'add_title', args: { text: 'Intro', duration } }, t.signal)
+  const args = { bpm: 120, meter: 5, seed: 42 }
+  await tools.execute({ tool: 'generate_music', args }, t.signal)
+  const [track] = new Store(tools.store.root).project.media
+  assert.equal(track.duration, duration)
+  assert.equal(track.music?.meter, args.meter)
+  const beats = Array.from({ length: duration * 2 }, (_, i) => i / 2)
+  assert.deepEqual(track.music.beats, beats)
+  assert.deepEqual(track.music.downbeats, beats.filter((_, i) => i % args.meter === 0))
+
+  const wav = await readFile(track.path)
+  const rate = wav.readUInt32LE(24)
+  const stride = wav.readUInt16LE(32)
+  const start = wav.indexOf('data') + 8
+  assert.equal(wav.length - start, duration * rate * stride)
+  // Compare attack energy across all complete bars to average out melodic variation.
+  const energy = Array<number>(args.meter).fill(0)
+  for (const downbeat of track.music.downbeats) {
+    if (downbeat + args.meter / 2 > duration) break
+    for (let i = 0; i < args.meter; i++) {
+      const offset = start + (downbeat + i / 2) * rate * stride
+      for (let frame = 0; frame < rate / 20; frame++) {
+        energy[i] += wav.readInt16LE(offset + frame * stride) ** 2
+      }
+    }
+  }
+  assert.ok(energy[0] > Math.max(...energy.slice(1)), String(energy))
+})
+
 test('cancelling a replacement removes its partial audio and preserves the original score', async (t) => {
   const tools = await workspace(t)
   await tools.execute({ tool: 'add_title', args: { text: 'Intro', duration: 2 } }, t.signal)
@@ -170,7 +232,7 @@ test('cancelling a replacement removes its partial audio and preserves the origi
   const controller = new AbortController()
   await assert.rejects(
     tools.execute(
-      { tool: 'generate_music', args: { style: 'cinematic', duration: 4, seed: 9 } },
+      { tool: 'generate_music', args: { style: 'cinematic', duration: 301, seed: 9 } },
       controller.signal,
       (progress) => {
         if (progress > 0.35 && progress < 1) controller.abort()

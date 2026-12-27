@@ -2,7 +2,7 @@ import { inspectTimes } from '@widixo/core/shared/perception/times'
 import { isAbsolute } from 'node:path'
 import { z } from 'zod'
 import type { Preferences, Provider } from '@widixo/core/shared/bridge'
-import { mediaStrategy, type ModelCapabilities } from '@widixo/core/shared/capabilities'
+import { mediaStrategy } from '@widixo/core/shared/capabilities'
 import { toolDefinitions } from '@widixo/core/shared/editor-tools'
 import type { Media } from '@widixo/core/shared/model'
 import { contextTools } from '@widixo/core/shared/perception/context'
@@ -116,41 +116,47 @@ class VideoReader {
 }
 
 export class CodexMedia {
-  private readonly caps?: ModelCapabilities
+  private readonly reviewed = new Map<string, Range[]>()
+  async reviewedRange(media: Media, time: number, duration: number) {
+    if (!this.canRead(media)) return false
+    const ranges = this.reviewed.get(await sourceKey(media))
+    return !!ranges?.some((r) => r.sourceIn <= time && r.sourceIn + r.duration >= time + duration)
+  }
   private readonly reader: VideoReader
   readonly model: string
   readonly vision: boolean
+  private readonly nativeVideo: boolean
   readonly audio: boolean
   readonly instructions: string
   constructor(
     cwd: string,
-    private settings: Preferences,
+    settings: Preferences,
     provider: Provider | undefined,
     configured: string | undefined,
     private signal: AbortSignal,
-    private extractOnly = false,
+    extractOnly = false,
   ) {
     const model = (this.model = settings.model || configured || provider?.defaultModel || '')
-    this.caps = provider?.capabilities?.[model]
+    const caps = provider?.capabilities?.[model]
     this.reader = new VideoReader(cwd, model, signal)
     signal.addEventListener('abort', () => this.reader.close(), { once: true })
-    this.vision = this.caps?.vision !== 'unsupported'
-    this.audio =
-      !extractOnly &&
-      mediaStrategy(this.caps, 'audio', {
-        vision: this.vision,
-        audio: settings.shareAudio === true,
-      }) === 'audio'
+    this.vision = caps?.vision !== 'unsupported'
+    const sharing = !extractOnly && settings.shareAudio === true && settings.shareVideo === true
+    const permissions = { vision: this.vision, audio: sharing, video: sharing }
+    this.audio = mediaStrategy(caps, 'audio', permissions) === 'audio'
+    this.nativeVideo = mediaStrategy(caps, 'video', permissions) === 'codex_video'
     this.instructions = [
       !this.vision &&
         'This model cannot see samples. Use measurements, transcripts or saved observations. Do not claim to see footage or draft from unreviewed sources. You can use draft_graphics and review_storyboard for a source-free title sequence.',
       this.audio &&
-        'Use inspect_audio for audio questions and inspect_ranges for synchronized pictures and sound. Only describe sound when audio was returned.',
+        'Prefer your native audio understanding through inspect_audio. For music, use music_map for the full recording and listen to excerpts around changes, including near the end. Infer meter from recurring accents and report uncertainty. Only describe sound within returned audio.',
+      this.nativeVideo &&
+        'Prefer your native video understanding through inspect_ranges. If native inspection fails, use the returned local sheets. Native overviews and suggested times alone cannot support a cut. Call inspect_frames at suggestedInspectFrameTimes before record_context.',
+      this.nativeVideo &&
+        'For tracking, inspect_ranges over the requested interval first. If native video succeeds, inspect_frames at the exact start and across the movement through the end. Pass observed normalized boxes and confidence in track_object.track at those displayed source times, starting with the requested box. Stop before disappearance and set lostAt to its first observed time. Omit track for local processing if native review failed or positions are uncertain.',
       this.vision &&
         !extractOnly &&
-        settings.shareVideo &&
-        this.caps?.codexVideoUnderstanding === 'supported' &&
-        'Use inspect_ranges to inspect video. Native overviews and ranges are visual context only. For exact editing evidence use inspect_frames at the suggested source times before record_context. Only use displayed sample times.',
+        'For record_context, match each observation to a displayed source sample time in seconds.',
     ]
       .filter(Boolean)
       .join('\n')
@@ -170,10 +176,7 @@ export class CodexMedia {
   }
   canRead(media: Media) {
     return (
-      !this.extractOnly &&
-      this.vision &&
-      this.settings.shareVideo === true &&
-      this.caps?.codexVideoUnderstanding === 'supported' &&
+      this.nativeVideo &&
       media.kind === 'video' &&
       media.duration > 0 &&
       isAbsolute(media.path) &&
@@ -216,9 +219,15 @@ export class CodexMedia {
       this.signal.throwIfAborted()
       const audio = this.audio && media.hasAudio
       progress(this.canRead(media) || audio)
+      const key = this.canRead(media) ? await sourceKey(media) : undefined
       const parts = await this.video(media, range)
       const native = parts.length > 0
-      if (native) {
+      if (native && key) {
+        receipts.push(() => {
+          const ranges = this.reviewed.get(key) ?? []
+          ranges.push(range)
+          this.reviewed.set(key, ranges)
+        })
         contentItems.push({
           type: 'inputText',
           text: JSON.stringify({ range, suggestedInspectFrameTimes: times }),

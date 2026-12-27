@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
+import { candid, fields } from '@widixo/core/shared/direction'
 import { Store } from '../store'
 import { Tools } from '../tools'
 import { Extensions } from '../extensions'
@@ -247,6 +248,42 @@ test('discovery lists available names on demand and only a loaded, permitted act
   assert.equal(store.project.name, 'Sunrise')
   assert.equal(store.messages.filter((m) => m.text === 'rename project').length, 1)
   assert.doesNotMatch(JSON.stringify(store.messages), /Unrequested|Privileged/)
+})
+
+test('Codex waits for unanswered rules when saving a template by name', async (t) => {
+  const { store, guidance } = await fixture(
+    t,
+    `
+    if(method==='turn/start')return call('load','find_tools',{query:'save_template'})
+    if(id==='load')return call('save','run_tool',{name:'save_template',arguments:{name:'Travel'}})
+    if(id==='save'){
+      if(!result.success)return fail(result.contentItems[0].text)
+      done()
+    }
+  `,
+  )
+  await new Tools(store).execute({ tool: 'add_title', args: { text: 'First trip' } }, t.signal)
+  assert.equal(store.project.timeline.direction, undefined)
+  const direction = { ...candid.direction, opening: 'Start wide.', sound: 'Keep ambience.' }
+  await assist(
+    new Tools(store),
+    'Save this as a template named Travel',
+    t.signal,
+    (event) => {
+      if (event.type !== 'progress' || !event.value?.brief) return
+      const { id, questions } = event.value.brief
+      assert.deepEqual(questions, Object.values(fields).map((question) => ({ question, choices: [] })))
+      assert.deepEqual(store.directions, [candid])
+      guidance.answer({ id, answers: Object.values(direction) })
+    },
+    {},
+    undefined,
+    undefined,
+    undefined,
+    guidance,
+  )
+  assert.equal(store.directions[0].name, 'Travel')
+  assert.deepEqual(store.directions[0].direction, direction)
 })
 
 test('a requested brief reaches the editor and returns the answers on the same model turn', async (t) => {

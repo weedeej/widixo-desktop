@@ -7,6 +7,7 @@ import { basename, join } from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { ReadableStream } from 'node:stream/web'
+import { MediaSignInRequired } from '@widixo/core/assistant/media-replacement'
 import type { Media } from '@widixo/core/shared/model'
 import { checkedLookup, parseAddress } from './network-address'
 import { probeMedia } from './perception'
@@ -33,8 +34,8 @@ async function openMedia(input: string, signal: AbortSignal) {
   // headers are carried forward, even between requests to the same origin.
   for (let redirects = 0; redirects <= 20; redirects++) {
     signal.throwIfAborted()
-    if (!url || url.protocol !== 'https:' || url.username || url.password)
-      throw new ImportError(publicLink)
+    if (!url || url.protocol !== 'https:') throw new ImportError(publicLink)
+    if (url.username || url.password) throw new MediaSignInRequired()
     // Literal addresses bypass Node's lookup hook.
     const ip = parseAddress(url.hostname.replace(/^\[|\]$/g, ''))
     if (ip && !ip.isGlobal()) throw new ImportError(publicLink)
@@ -47,6 +48,8 @@ async function openMedia(input: string, signal: AbortSignal) {
     const status = response.statusCode
     if (status === 200) return response
     response.destroy()
+    if (status === 401 || (status === 403 && response.headers['www-authenticate']))
+      throw new MediaSignInRequired()
     if (!status || ![301, 302, 303, 307, 308].includes(status) || !response.headers.location)
       throw new ImportError('The media link was rejected or expired. Request a fresh direct link.')
     url = URL.parse(response.headers.location, url)
@@ -222,7 +225,7 @@ export async function downloadMedia(
     await rm(work, { recursive: true, force: true, maxRetries: 4 }).catch(() => {})
     signal.throwIfAborted()
     if (timeout.aborted) throw new Error('The media import timed out. Try again.')
-    if (error instanceof ImportError) throw error
+    if (error instanceof ImportError || error instanceof MediaSignInRequired) throw error
     // Network and decoder diagnostics may contain a signed URL or private paths.
     throw new Error(
       downloaded

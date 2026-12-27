@@ -1,10 +1,64 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Store } from './store'
 import { dynamicTools, Tools } from './tools'
+
+test('removed sources remain missing in saved history even while the original exists', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'cutline-removed-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const first = new Store(root)
+  const source = {
+    id: crypto.randomUUID(),
+    name: 'image.png',
+    kind: 'image' as const,
+    path: join(root, 'image.png'),
+    width: 100,
+    height: 100,
+    duration: 0,
+    fps: 0,
+    hasAudio: false,
+  }
+  await writeFile(source.path, 'original')
+  first.putMedia([source])
+  const empty = first.project.timeline
+  first.commit({
+    ...empty,
+    clips: [
+      {
+        id: 'photo',
+        track: 'video',
+        mediaId: source.id,
+        start: 0,
+        duration: 1,
+        sourceIn: 0,
+        speed: 1,
+        volume: 1,
+      },
+    ],
+  })
+  const checkpoint = first.checkpoint('Photo')
+  first.commit(empty)
+  first.restore(checkpoint)
+  first.history('undo')
+  first.removeMedia(source.id)
+  const reopened = new Store(root)
+  assert.equal(reopened.project.media.length, 0)
+  reopened.history('undo')
+  assert.deepEqual(reopened.snapshot.missing, [source.id])
+  reopened.history('redo')
+  assert.deepEqual(reopened.project.timeline, empty)
+  reopened.history('redo')
+  assert.equal(reopened.project.timeline.clips[0].mediaId, source.id)
+  reopened.history('undo')
+  reopened.removeMedia(source.id)
+  reopened.restore(checkpoint)
+  assert.equal(reopened.project.timeline.clips[0].mediaId, source.id)
+  reopened.putMedia([source])
+  assert.deepEqual(new Store(root).snapshot.missing, [])
+})
 
 test('a long edit retains the opening brief and feedback across restarts until chat is cleared', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'cutline-dialogue-'))

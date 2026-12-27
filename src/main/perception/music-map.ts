@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { z } from 'zod'
-import type { Media } from '@widixo/core/shared/model'
+import { currentMusic, type Media } from '@widixo/core/shared/model'
 import type { Store } from '../store'
 import { strongest, tempoMap, cuePage } from '@widixo/core/shared/perception/music-map'
 import { localLibrosa, spectralHits } from './librosa'
@@ -11,6 +11,8 @@ import { measureMusic } from './music'
 
 const clock = z.object({
   bpm: z.number(),
+  meter: z.int().positive().optional(),
+  analysis: z.enum(['recording', 'composer']).optional(),
   confidence: z.number(),
   beats: z.array(z.number()),
   downbeats: z.array(z.number()),
@@ -36,10 +38,14 @@ async function mapSource(
   progress: (p: number) => void,
 ) {
   const source = await fingerprint(media)
-  const exact = dirname(media.path) === join(store.root, 'generated') ? media.music : undefined
+  const grid = currentMusic(media)
+  const exact =
+    grid?.analysis === 'composer' || dirname(media.path) === join(store.root, 'generated')
+      ? (grid ?? media.music)
+      : undefined
   const spectral = exact ? undefined : await localLibrosa(media.duration, signal)
   const key = createHash('sha256')
-    .update(JSON.stringify(['v1', source, media.duration, spectral, exact?.bpm]))
+    .update(JSON.stringify(['v2', source, media.duration, spectral, exact?.bpm]))
     .digest('hex')
   const path = join(store.cache, 'cues-' + key + '.json')
   try {

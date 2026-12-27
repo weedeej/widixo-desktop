@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { request } from 'node:https'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { checkServerIdentity, type TLSSocket } from 'node:tls'
 import type { BrowserWindow } from 'electron'
@@ -15,6 +15,8 @@ import type { ExtensionCatalog, ServerDetails } from '@widixo/core/shared/extens
 import { edit } from '@widixo/core/shared/edit'
 import { ProductionSession } from '@widixo/core/shared/production-session'
 import { Store } from '../store'
+import { Extensions } from '../extensions'
+import { LiveExtensions } from '../extensions/updates'
 import { Controller } from '../controller'
 import { previewKey } from '../production'
 import { run } from '../process'
@@ -111,6 +113,23 @@ async function desktop(
   const command = (tool: string, args = {}) => send('/command', { tool, args, projectId })
   return { store, send, command, pair, host, projectId, controller, restart, token, records }
 }
+
+test('Desktop remembers Codex sharing and rejects paired permission changes', async (t) => {
+  const { store, command, controller, pair } = await desktop(t)
+  await pair()
+  const check = (enabled: boolean) => {
+    const { shareAudio, shareVideo } = new Store(store.root).settings
+    assert.deepEqual([shareAudio, shareVideo], [enabled, enabled])
+  }
+  check(true)
+  await controller.command('media_sharing', { enabled: false })
+  check(false)
+  assert.equal((await command('media_sharing', { enabled: true })).status, 403)
+  await assert.rejects(controller.command('media_sharing', { enabled: true }, true), /only be changed/)
+  check(false)
+  await controller.command('media_sharing', { enabled: true })
+  check(true)
+})
 
 async function webDesktop(t: TestContext, remember = false) {
   const dist = await mkdtemp(join(tmpdir(), 'widixo-web-'))
@@ -1032,15 +1051,17 @@ test('a paired assistant follows desktop access settings when sending an HTTP re
   })
   const sites = await controller.command('list_http_approvals', {})
   assert.ok(Array.isArray(sites))
-  assert.deepEqual(sites, [{ key: sites[0].key, origin: new URL(args.url).origin }])
+  const approval = sites[0]
+  assert.ok(approval && typeof approval === 'object' && 'key' in approval && typeof approval.key === 'string')
+  assert.deepEqual(sites, [{ key: approval.key, origin: new URL(args.url).origin }])
   assert.equal((await command('list_http_approvals')).status, 403)
-  assert.equal((await command('revoke_http_approval', { key: sites[0].key })).status, 403)
+  assert.equal((await command('revoke_http_approval', { key: approval.key })).status, 403)
   assert.equal((await command('clear_http_approvals')).status, 403)
   args.url += '/next'
   args.body = 'another-payload'
   assert.equal((await review.withoutApproval(post())).status, 200)
   assert.deepEqual(received.slice(1), ['POST /hook second-payload', 'POST /hook/next another-payload'])
-  assert.deepEqual(await controller.command('revoke_http_approval', { key: sites[0].key }), [])
+  assert.deepEqual(await controller.command('revoke_http_approval', { key: approval.key }), [])
   await review.review(post(), () => false)
   assert.equal(received.length, 3)
   assert.equal((await command('state')).value().messages.at(-1).text, 'Declined.')
@@ -1193,7 +1214,9 @@ test('a paired editor uses the desktop API model without gaining account or prov
   ])
   assert.equal((await command('cloud_select_model', { model: 'alternate' })).status, 200)
   assert.equal((await command('model', { model: 'primary' })).status, 400)
-  assert.equal((await command('assist', { prompt: 'Rename this project Podcast' })).status, 200)
+  const prompt = 'Keep the waves. '.repeat(1000) + 'Rename this project Podcast'
+  assert.equal((await command('assist', { prompt })).status, 200)
+  assert.ok(store.messages.some((message) => message.role === 'user' && message.text === prompt))
   assert.equal(store.project.name, 'Podcast', store.messages.at(-1)?.text)
   assert.ok(prompts.length > 0)
   for (const body of prompts) {
@@ -1203,4 +1226,55 @@ test('a paired editor uses the desktop API model without gaining account or prov
     assert.doesNotMatch(JSON.stringify(body), /local-codex|workshop_run|run_shell/)
   }
   assert.deepEqual(store.settings, initial)
+})
+
+test('paired approvals survive reopening and load only the selected tools from a large catalog', async (t) => {
+  const { store, controller, pair, command } = await desktop(t)
+  await pair()
+  const review = approvals(controller)
+  const tools = Array.from({ length: 501 }, (_, i) => ({
+    name: 'asset_' + i,
+    description: 'List assets',
+    inputSchema: { type: 'object' },
+  }))
+  const path = join(store.root, 'listed-tools.json')
+  await writeFile(path, JSON.stringify(tools))
+  const connected = await review.review(
+    command('server_connect', { ...testServer, args: [testServer.args[0], '--tools', path] }),
+    () => true,
+  )
+  const { id, reviewId } = connected.value()
+  const allowed = tools.slice(-49).map((tool) => tool.name)
+  const result = await review.review(command('server_allow', { id, reviewId, allowed }), (action) => {
+    assert.match(action.detail, /asset_500/)
+    return true
+  })
+  assert.equal(result.status, 200)
+  const reopened = new Extensions(dirname(store.root))
+  assert.deepEqual((await reopened.servers.details())[0].allowed, allowed)
+
+  const prompt = '@' + testServer.name
+  const refs = [{ kind: 'server', id, label: testServer.name }]
+  const initial = await reopened.prepare(store.project, prompt, refs, t.signal)
+  try {
+    assert.deepEqual(
+      initial?.mcp.definitions.map((tool) => tool.name.replace(/^ext_[0-9]+_/, '')),
+      allowed,
+    )
+  } finally {
+    await initial?.mcp.close()
+  }
+  const live = new LiveExtensions(reopened, () => store.project, t.signal)
+  try {
+    const update = await live.prepare(prompt, refs)
+    assert.ok(update)
+    update.accept()
+    const input = update.input.map((part) => part.text).join(' ')
+    for (const tool of allowed) assert.ok(input.includes(tool))
+    assert.doesNotMatch(input, /asset_451/)
+    await assert.rejects(live.open({ name: prompt, tool: 'asset_451' }))
+    await live.open({ name: prompt, tool: 'asset_500' })
+  } finally {
+    await live.close()
+  }
 })
