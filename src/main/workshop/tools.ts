@@ -111,8 +111,6 @@ export class Workshop {
     task: (signal: AbortSignal) => Promise<Complete>,
   ): Promise<Result> {
     if (!parallel) return (await task(signal))()
-    if (this.jobs.size >= 2)
-      throw new Error('Collect a running job first. Two background jobs can run together.')
     const jobId = randomUUID()
     const stop = new AbortController()
     const result = task(AbortSignal.any([signal, stop.signal])).then(

@@ -125,6 +125,67 @@ test('overlapping host actions wait for distinct decisions and cancellation clea
   assert.deepEqual(shown, ['first', 'second', undefined])
 })
 
+test('three background jobs can run together and be collected out of order', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'host jobs '))
+  const store = new Store(folder)
+  const edit = new Tools(store)
+  edit.startAgent()
+  const workshop = new Workshop(edit, async () => true)
+  t.after(async () => {
+    await workshop.close()
+    await rm(folder, { recursive: true, force: true, maxRetries: 4 })
+  })
+  const start = async (code: string) => {
+    const args = { language: 'node', code, background: true }
+    const result = await workshop.execute('run_script', args, t.signal)
+    return (result.data as { jobId: string }).jobId
+  }
+  const collect = async (jobId: string) => {
+    const result = await workshop.execute('collect_job', { jobId }, t.signal)
+    return (result.data as { output: string }).output
+  }
+
+  await start(`
+    import { writeFileSync } from 'node:fs'
+    writeFileSync('first.ready', String(process.pid))
+    setInterval(() => {}, 1000)
+  `)
+  const second = await start(`
+    import { existsSync, writeFileSync } from 'node:fs'
+    import { setTimeout } from 'node:timers/promises'
+    writeFileSync('second.ready', '')
+    while (!existsSync('third.ready')) await setTimeout(20)
+    console.log('second')
+  `)
+  const root = await workspaceRoot(store)
+  const timeout = AbortSignal.timeout(15000)
+  let workspace: string
+  for (;;) {
+    timeout.throwIfAborted()
+    const [scope] = await readdir(root)
+    if (scope) {
+      workspace = join(root, scope)
+      const files = await readdir(workspace)
+      if (files.includes('first.ready') && files.includes('second.ready')) break
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  const third = await start(`
+    import { writeFileSync } from 'node:fs'
+    writeFileSync('third.ready', '')
+    console.log('third')
+  `)
+  assert.equal(workshop.pending, 3)
+  assert.equal(await collect(third), 'third')
+  assert.equal(await collect(second), 'second')
+  assert.equal(workshop.pending, 1)
+  const pid = Number(await readFile(join(workspace, 'first.ready'), 'utf8'))
+  process.kill(pid, 0)
+  await workshop.close()
+  assert.equal(workshop.pending, 0)
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+})
+
 test('host writes reject links, device names and accidental overwrites', async (t) => {
   const folder = await mkdtemp(join(tmpdir(), 'host links '))
   t.after(() => rm(folder, { recursive: true, force: true, maxRetries: 4 }))
