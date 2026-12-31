@@ -8,6 +8,7 @@ import { addDemo, serveMedia } from './media'
 import { desktopHome } from './user-data'
 import { configureMediaTools } from './dependencies/media'
 import { Dependencies } from './dependencies/manager'
+import { codexExecutable, installCodex } from './codex/install'
 
 app.setName(__WIDIXO_LOCAL__ ? 'Widixo Local' : 'Widixo')
 const profile = desktopHome(app.getPath('appData'), process.env, __WIDIXO_LOCAL__)
@@ -26,15 +27,18 @@ protocol.registerSchemesAsPrivileged([
 const tools = configureMediaTools(profile)
 // Setup runs as the installing user, before publishing the staged files.
 // Never open a project, acquire the editor lock or start an account session.
-if (app.isPackaged && tools && process.argv.includes('--prepare-tools')) {
+const preparing = process.argv.includes('--prepare-tools')
+if (app.isPackaged && tools && (preparing || process.argv.includes('--install-codex'))) {
   void app
     .whenReady()
     .then(async () => {
+      if (!preparing) return installCodex()
       await tools.prepare()
       await new Dependencies(profile).prepare('yt-dlp', AbortSignal.timeout(180000))
     })
     .then(
-      () => app.exit(0),
+      // Only the interactive installer asks whether to show the optional step.
+      () => app.exit(preparing && process.argv.includes('--check-codex') && !codexExecutable() ? 2 : 0),
       () => app.exit(1),
     )
 } else if (!app.requestSingleInstanceLock()) app.quit()

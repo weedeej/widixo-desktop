@@ -30,6 +30,7 @@ import { canvas } from '@widixo/core/shared/edit/validation'
 import { toOtio, validateTimeline } from '@widixo/core/shared/edit'
 import { assist } from './codex/agent'
 import { CodexClient } from './codex/client'
+import { codexExecutable, installCodex } from './codex/install'
 import { Guidance } from './codex/guidance'
 import type { AccountClient } from './accounts/client'
 import type { DesktopProviders } from './accounts/providers'
@@ -104,6 +105,7 @@ export class Controller {
   private clients = new Set<CodexClient>()
   private catalog: Provider = { connected: false, label: '', models: [] }
   private capabilities = new CodexCatalog()
+  private connectingCodex = false
   constructor(
     readonly store: Store,
     readonly window: BrowserWindow,
@@ -158,7 +160,13 @@ export class Controller {
   }
   private disposed = false
   get busy() {
-    return !!this.task || !!this.providers?.busy || this.companion.busy || this.restarting
+    return (
+      !!this.task ||
+      this.connectingCodex ||
+      !!this.providers?.busy ||
+      this.companion.busy ||
+      this.restarting
+    )
   }
   dispose() {
     this.disposed = true
@@ -183,23 +191,71 @@ export class Controller {
       const current = await providers.current().catch(() => providers.unavailable())
       return id === providers.id ? this.publishProvider(current) : this.catalog
     }
-    let value: Provider = { connected: false, label: 'Disconnected', models: [] }
-    if (this.store.settings.linked) {
-      const client = new CodexClient(this.store.root, false, 'media')
+    const executable = codexExecutable()
+    const offline = { connected: false, models: [] }
+    if (!executable)
+      return this.publishProvider({
+        ...offline,
+        codexStatus: 'missing',
+        label: 'Codex is not installed.',
+      })
+    if (!this.store.settings.linked && !login)
+      return this.publishProvider({ ...offline, codexStatus: 'unlinked', label: 'Disconnected' })
+    const capabilities = this.capabilities
+    let value: Provider
+    let client: CodexClient | undefined
+    try {
+      client = new CodexClient(this.store.root, false, 'media', executable)
       this.clients.add(client)
-      try {
-        await client.connect()
-        if (login) await client.signIn((url) => shell.openExternal(url))
-        value = await client.info(this.capabilities)
-      } catch (e) {
-        value.label = message(e)
-      } finally {
+      await client.connect()
+      value = await client.info(capabilities)
+      // Reconnecting an unlinked profile may find an existing CLI session.
+      if (login && value.codexStatus === 'signedOut') {
+        try {
+          await client.signIn((url) => shell.openExternal(url))
+          value = await client.info(capabilities)
+        } catch {
+          // The browser can be closed, the request denied or the login expire.
+          // Keep the sign-in button available without exposing CLI error details.
+          value.label = 'ChatGPT sign-in did not finish. Please try again.'
+        }
+      }
+    } catch {
+      value = {
+        ...offline,
+        codexStatus: 'error',
+        label: 'Could not connect to Codex. Check your installation and try again.',
+      }
+    } finally {
+      if (client) {
         client.stop()
         this.clients.delete(client)
       }
     }
-    if (!this.store.settings.linked) value = { connected: false, label: 'Disconnected', models: [] }
-    return providers?.usesApi ? this.catalog : this.publishProvider(value)
+    // An earlier status check must not undo a newer connection or provider choice.
+    if (this.disposed || providers?.usesApi || capabilities !== this.capabilities) return this.catalog
+    if (login && value.connected && !this.store.settings.linked) this.store.configure({ linked: true })
+    return this.publishProvider(value)
+  }
+  private async connectCodex(install: boolean) {
+    this.connectingCodex = true
+    try {
+      if (install)
+        await installCodex().catch(() => {
+          throw new Error(
+            'Could not install Codex. Check your connection and free disk space, then try again.',
+          )
+        })
+      if (this.disposed) throw new Error('The workspace has closed.')
+      if (install && !this.store.settings.linked) this.store.configure({ linked: true })
+      this.capabilities = new CodexCatalog()
+      const provider = await this.provider(!install)
+      if (!provider.connected && !(install && provider.codexStatus === 'signedOut'))
+        throw new Error(provider.label)
+      return provider
+    } finally {
+      this.connectingCodex = false
+    }
   }
   private apiAssistant(args: Record<string, unknown>, extractOnly = false) {
     if (!accountTools || !this.providers) throw new Error('No saved provider is available.')
@@ -427,7 +483,7 @@ export class Controller {
     const { project } = store
     if (tool.startsWith('cloud_') || tool === 'use_codex') {
       if (!this.providers) throw new Error('Sign in again to use saved API providers.')
-      if (this.task && !['cloud_status', 'cloud_active_models'].includes(tool))
+      if ((this.task || this.connectingCodex) && !['cloud_status', 'cloud_active_models'].includes(tool))
         throw new Error('Wait for the current task or stop it first.')
       if (tool === 'use_codex') {
         if (phone) throw new Error('Select Codex on the paired desktop.')
@@ -438,9 +494,14 @@ export class Controller {
       }
       return this.providers.command(tool, a, phone, this.publishProvider)
     }
+    if (['link', 'login', 'install_codex'].includes(tool)) {
+      if (phone) throw new Error('Set up Codex on the desktop.')
+      if (this.connectingCodex || this.providers?.busy)
+        throw new Error('Wait for the provider change to finish.')
+    }
     if (
       this.providers?.usesApi &&
-      ['link', 'login', 'model', 'inference', 'save_inference'].includes(tool)
+      ['link', 'login', 'install_codex', 'model', 'inference', 'save_inference'].includes(tool)
     )
       throw new Error('Switch to Codex on the desktop first.')
     if (tool === 'skill_inspect') return this.extensions.skills.inspect(z.string().parse(a.id))
@@ -611,7 +672,7 @@ export class Controller {
       case 'prepare_workshop':
         return this.job('Preparing production tools', (signal) => workshopStatus(store, signal, true))
       case 'provider':
-        return this.provider()
+        return this.connectingCodex ? this.catalog : this.provider()
       case 'cancel':
         this.task?.abort()
         return
@@ -689,10 +750,9 @@ export class Controller {
         store.configure({ linked: z.boolean().parse(a.linked) })
         this.capabilities = new CodexCatalog()
         return this.provider()
+      case 'install_codex':
       case 'login':
-        store.configure({ linked: true })
-        this.capabilities = new CodexCatalog()
-        return this.provider(true)
+        return this.connectCodex(tool === 'install_codex')
       case 'model':
         store.configure(changeModel(this.catalog, store.settings, z.string().max(150).parse(a.model)))
         return

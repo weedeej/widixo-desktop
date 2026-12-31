@@ -15,6 +15,7 @@ VIAddVersionKey "CompanyName" "${COMPANY}"
 VIAddVersionKey "LegalCopyright" "${COPYRIGHT}"
 
 !include "MUI2.nsh"
+!include "nsDialogs.nsh"
 !include "x64.nsh"
 !include "Win\WinError.nsh"
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}"
@@ -23,6 +24,8 @@ VIAddVersionKey "LegalCopyright" "${COPYRIGHT}"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\app\${PRODUCT}.exe"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
+Page custom OfferCodex ChooseCodex
+Page instfiles PrepareCodex
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -30,6 +33,9 @@ VIAddVersionKey "LegalCopyright" "${COPYRIGHT}"
 
 Var Stage
 Var Backup
+Var MissingCodex
+Var CodexCheckbox
+Var InstallCodex
 
 Function .onInit
   ${IfNot} ${RunningX64}
@@ -60,7 +66,7 @@ Function .onInstFailed
   Call Cleanup
 FunctionEnd
 
-Section "${PRODUCT}"
+Section "${PRODUCT}" Main
   ; Never replace another program's files or an unregistered installation.
   ${If} ${FileExists} "$INSTDIR\app\*.*"
     ReadRegStr $0 HKCU "${KEY}" "InstallLocation"
@@ -86,9 +92,13 @@ Section "${PRODUCT}"
   DetailPrint "Preparing yt-dlp, FFmpeg and FFprobe..."
   prepare:
     ClearErrors
-    ExecWait '"$Stage\${PRODUCT}.exe" --prepare-tools' $0
+    ExecWait '"$Stage\${PRODUCT}.exe" --prepare-tools --check-codex' $0
     ${If} ${Errors}
-    ${OrIf} $0 != 0
+      StrCpy $0 1
+    ${EndIf}
+    ${If} $0 == 2
+      StrCpy $MissingCodex 1
+    ${ElseIf} $0 != 0
       MessageBox MB_ICONEXCLAMATION|MB_RETRYCANCEL "${PRODUCT} couldn't download or verify the media tools. Check your connection and try again." /SD IDCANCEL IDRETRY prepare
       Call Cleanup
       Abort
@@ -159,6 +169,52 @@ Section "${PRODUCT}"
     Abort
   done:
 SectionEnd
+
+; The optional download runs in its own progress step before launching the editor.
+; Silent installs never select this section.
+Section /o "Codex CLI" Codex
+  DetailPrint "Downloading and verifying Codex CLI..."
+  retryCodex:
+    ClearErrors
+    ExecWait '"$INSTDIR\app\${PRODUCT}.exe" --install-codex' $0
+    ${If} ${Errors}
+    ${OrIf} $0 != 0
+      MessageBox MB_ICONEXCLAMATION|MB_YESNO "Codex CLI couldn't be installed. Retry the download?" /SD IDNO IDYES retryCodex
+    ${EndIf}
+SectionEnd
+
+Function OfferCodex
+  ${If} $MissingCodex != 1
+    Abort
+  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "Optional tools" ""
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    Abort
+  ${EndIf}
+  ${NSD_CreateCheckbox} 0 0 100% 14u "Install Codex CLI"
+  Pop $CodexCheckbox
+  ; The editor is already installed. Continuing with the box clear simply finishes.
+  GetDlgItem $0 $HWNDPARENT 1
+  ${NSD_SetText} $0 "$(^NextBtn)"
+  GetDlgItem $0 $HWNDPARENT 2
+  EnableWindow $0 0
+  nsDialogs::Show
+FunctionEnd
+
+Function ChooseCodex
+  ${NSD_GetState} $CodexCheckbox $InstallCodex
+FunctionEnd
+
+Function PrepareCodex
+  ${If} $InstallCodex != ${BST_CHECKED}
+    Abort
+  ${EndIf}
+  SectionSetFlags ${Main} 0
+  SectionSetFlags ${Codex} ${SF_SELECTED}
+  !insertmacro MUI_HEADER_TEXT "Installing Codex CLI" ""
+FunctionEnd
 
 Section "Uninstall"
   SetRegView 64

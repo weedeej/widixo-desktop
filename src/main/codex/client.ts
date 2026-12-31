@@ -1,41 +1,11 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { delimiter, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Provider } from '@widixo/core/shared/bridge'
 import type { ConfirmHost } from '../workshop/approvals'
 import { NativeApprovals } from './native-approvals'
 import { CodexCatalog } from './options'
+import { codexExecutable } from './install'
 import { version } from '../../../package.json'
-
-// Support a native installation and both layouts of the Windows npm distribution.
-// Never launch a command shell or interpolate the user's prompt into a command line.
-function executable() {
-  if (process.env.CUTLINE_CODEX) return process.env.CUTLINE_CODEX
-  if (process.platform !== 'win32') return 'codex'
-  const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64'
-  for (const dir of (process.env.PATH ?? '').split(delimiter).filter(Boolean)) {
-    const vendor = join(
-      dir,
-      'node_modules',
-      '@openai',
-      'codex',
-      'node_modules',
-      '@openai',
-      'codex-win32-' + process.arch,
-      'vendor',
-      arch + '-pc-windows-msvc',
-    )
-    for (const path of [
-      join(dir, 'codex.exe'),
-      join(vendor, 'bin', 'codex.exe'),
-      join(vendor, 'codex', 'codex.exe'),
-    ]) {
-      if (existsSync(path)) return path
-    }
-  }
-  return 'codex.exe'
-}
 
 interface Pending {
   resolve: (value: any) => void
@@ -91,7 +61,9 @@ export class CodexClient {
     readonly cwd: string,
     research = false,
     private readonly mode: 'editor' | 'media' | 'native' = 'editor',
+    executable = codexExecutable(),
   ) {
+    if (!executable) throw new Error('Choose Install Codex in Assistant to get started.')
     const args = ['app-server', '--stdio']
     if (mode === 'native') this.approvals = new NativeApprovals()
     else {
@@ -116,11 +88,11 @@ export class CodexClient {
         ...flags,
       )
     }
-    this.process = spawn(executable(), args, { cwd, windowsHide: true })
+    this.process = spawn(executable, args, { cwd, windowsHide: true })
     this.process.stderr.resume()
     this.process.stdin.on('error', (error) => this.stop(error))
     this.process.once('error', () =>
-      this.stop(new Error('Codex CLI unavailable. Install @openai/codex or set CUTLINE_CODEX.')),
+      this.stop(new Error('Could not start Codex. Check your installation.')),
     )
     this.process.once('close', () =>
       this.stop(new Error('Codex CLI closed. Check your installation and retry.')),
@@ -223,7 +195,8 @@ export class CodexClient {
     // Older CLIs omit this flag, so only an explicit false opts out of sign-in.
     const independent = auth.requiresOpenaiAuth === false
     const account = independent ? null : auth.account
-    if (!independent && !account) return { connected: false, label: 'Sign in to Codex', models: [] }
+    if (!independent && !account)
+      return { connected: false, codexStatus: 'signedOut', label: 'Sign in to Codex', models: [] }
     const [models, limits, settings, videoPlugin] = await Promise.all([
       this.request('model/list', { limit: 100 }, 8000).catch(() => null),
       account ? this.request('account/rateLimits/read', {}, 8000).catch(() => null) : null,
@@ -233,6 +206,8 @@ export class CodexClient {
     const windows = [limits?.rateLimits?.primary, limits?.rateLimits?.secondary].filter(Boolean)
     return {
       connected: true,
+      codexStatus: 'connected',
+      codexChatGPT: account?.type === 'chatgpt' || (!account?.type && !!account?.planType),
       label: account?.planType ? 'ChatGPT ' + account.planType : 'Codex CLI',
       ...catalog.update(account, models?.data ?? [], settings?.config, videoPlugin),
       limits: windows.map((w) => ({
@@ -276,7 +251,7 @@ export class CodexClient {
     })
   }
   async signIn(open: (url: string) => Promise<void>) {
-    const { authUrl } = await this.request('account/login/start', { type: 'chatgpt' })
+    const { authUrl, loginId } = await this.request('account/login/start', { type: 'chatgpt' })
     if (new URL(authUrl).protocol !== 'https:') throw new Error('Invalid sign-in link')
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('Sign-in timed out')), 180000)
@@ -285,7 +260,7 @@ export class CodexClient {
         reject(e)
       }
       this.onEvent = (method, p) => {
-        if (method !== 'account/login/completed') return
+        if (method !== 'account/login/completed' || (loginId && p?.loginId !== loginId)) return
         clearTimeout(timer)
         if (p.success) resolve()
         else reject(new Error(p.error || 'Sign-in cancelled'))

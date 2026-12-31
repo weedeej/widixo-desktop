@@ -26,11 +26,17 @@ Within each edition, Setup and Portable share projects, preferences and verified
 
 For the separate [Companion kit](https://github.com/weedeej/widixo-companion/releases/latest), extract everything into a writable folder and open the top-level `Widixo.exe` in the host folder. Keep its `versions` directory in place. The kit's update manifests carry Widixo's signature.
 
-Manual editing, local analysis, instrumental music, saving creative templates and export work without a Codex account. To use Codex CLI in either edition, install it with `npm install -g @openai/codex`. Open **Settings > Model & account** in Standard or **Settings > Codex CLI** in Local. Choose **Link** beside **Codex CLI**, or **Use** if a saved API provider is active.
+Manual editing, local analysis, instrumental music, saving creative templates and export work without a Codex account.
 
-Widixo uses your CLI login or offers browser sign-in. If the CLI reports that your [custom provider](docs/codex-providers.md) works without OpenAI sign-in, Widixo uses it directly. A connected status confirms that Widixo can communicate with the CLI. The provider checks its own credentials when you send a request.
+### Connect Assistant to ChatGPT
 
-Standard also supports saved API providers after Widixo sign-in. Set `CUTLINE_CODEX` to the absolute path of a native Codex executable for a custom installation. The [app-server interface](https://developers.openai.com/codex/app-server/) uses experimental dynamic tools.
+1. If Setup offers **Install Codex CLI**, select it to download Codex for your Windows account. You can skip it and choose **Install Codex** in Assistant later, including after an update or when using Portable.
+2. In Assistant, choose **Sign in with ChatGPT** if prompted. Complete sign-in in your browser. Widixo recognizes an existing Codex session automatically.
+3. Once **ChatGPT Connected** appears, send your request. Anything you typed before connecting stays in the message box. You can leave the API key fields alone.
+
+Manage Codex in **Settings > Model & account** in Standard or **Settings > Codex CLI** in Local. In Standard, signed-in Widixo users can manage API connections under **Other providers**. If an API connection is active, choose **Use** beside **Codex CLI** to switch back.
+
+Widixo also supports [custom providers](docs/codex-providers.md) that handle their own authentication. A connected status confirms communication with the CLI. The provider checks its own credentials when you send a request. For a custom CLI installation, set `CUTLINE_CODEX` to the absolute path of a native Codex executable. The [app-server interface](https://developers.openai.com/codex/app-server/) uses experimental dynamic tools.
 
 ## Feedback
 

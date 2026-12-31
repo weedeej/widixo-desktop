@@ -875,6 +875,7 @@ test('a matching desktop approval is required and a revoked device loses access'
     'open_feedback',
     'editor_ready',
     'reveal',
+    'install_codex',
     'login',
     'link',
     'import',

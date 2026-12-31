@@ -4,7 +4,15 @@ Standard and Local use the provider configured in the desktop’s Codex CLI. The
 
 The [Desktop controller](../src/main/controller.ts) shares the [Core provider status and model choices](https://github.com/weedeej/widixo-core/blob/main/src/shared/bridge.ts) with the editor and [paired clients](../src/main/companion/host.ts). Android and the paired PWA use the host’s selection. CLI configuration and credentials stay on Desktop. Standalone Widixo Web uses its own saved API provider and has no local CLI connection.
 
-To verify, link a CLI configured for a provider that requires no OpenAI sign-in. Refresh status and check that Desktop and a paired client show the same available models. Then switch the CLI to a provider that requires OpenAI authentication. Refresh with no account and confirm that Desktop offers sign-in. With a signed-in account, confirm the model picker returns.
+## Installation and sign-in
+
+Both editions use [Windows Setup](../scripts/windows/setup.nsi) and the same [CLI discovery and installer](../src/main/codex/install.ts). Setup offers Codex only when missing, including on an upgrade. The optional download uses OpenAI’s standalone Windows package. Widixo verifies it before extraction and checks the installed path directly, so the user does not need Node.js or a new terminal session. Existing custom, native and npm installations take priority over the per-user Widixo copy.
+
+The [Assistant controls](https://github.com/weedeej/widixo-core/blob/main/src/ui/CodexConnection.tsx) offer installation when needed on Desktop, including Portable and older profiles that skipped Setup. Installation and sign-in are separate user actions. The controller checks the existing session before opening a browser. The CLI owns the callback and credentials. On completion Widixo refreshes the model list and sends the updated status to the editor. Unlinking preserves the CLI session. A saved Standard API selection stays active until the user switches providers.
+
+The optional status fields on the Core provider are additive. Installation and sign-in commands are desktop-only. Paired Android and PWA clients continue to use the host's connection and cannot start either action. Standalone Web keeps its own provider settings.
+
+To verify, update a profile with an existing project and no CLI. Skip the Setup offer, open Assistant and install Codex there. Sign in with a draft in the composer and confirm the draft stays editable until sent. Reopen the project and check that the session is recognized. Repeat Setup with an existing CLI and check that no installation choice appears. Test a custom provider that needs no OpenAI sign-in and confirm that Desktop and a paired client see the same models. In Standard, verify that a saved API provider survives the update and remains active until explicitly changed.
 
 ## Desktop access
 
